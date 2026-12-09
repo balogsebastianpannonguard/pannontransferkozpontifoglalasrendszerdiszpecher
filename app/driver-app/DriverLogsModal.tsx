@@ -1,6 +1,6 @@
 "use client";
 
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   BellRing,
   FileCheck2,
@@ -82,22 +82,30 @@ export default function DriverLogsModal({
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
 
+  const requestSeq = useRef(0);
+
   const fetchLogs = useCallback(
-    async (before?: number) => {
+    async (after?: LogRow) => {
+      const seq = ++requestSeq.current;
       try {
         const qs = new URLSearchParams({ driverId: driver.id, limit: "200" });
         if (category) qs.set("category", category);
-        if (before) qs.set("before", String(before));
+        if (after) {
+          qs.set("before", String(after.at));
+          qs.set("beforeId", after.id);
+        }
         const res = await fetch(`/api/driver-app/logs?${qs.toString()}`, { cache: "no-store" });
-        const json = await res.json();
+        const json = await res.json().catch(() => ({}));
+        if (seq !== requestSeq.current) return; // közben másik szűrőre váltott
         if (!res.ok) throw new Error(json?.error || "Hiba történt");
-        setLogs((prev) => (before ? [...prev, ...(json.logs as LogRow[])] : (json.logs as LogRow[])));
+        setLogs((prev) => (after ? [...prev, ...(json.logs as LogRow[])] : (json.logs as LogRow[])));
         setHasMore(json.hasMore === true);
         setError(null);
       } catch (e) {
+        if (seq !== requestSeq.current) return;
         setError(e instanceof Error ? e.message : "Hiba történt");
       } finally {
-        setLoading(false);
+        if (seq === requestSeq.current) setLoading(false);
       }
     },
     [driver.id, category]
@@ -160,7 +168,9 @@ export default function DriverLogsModal({
               key={c.id || "all"}
               type="button"
               onClick={() => {
+                if (c.id === category) return;
                 setLoading(true);
+                setLogs([]);
                 setCategory(c.id);
               }}
               className={`shrink-0 rounded-full border px-3 py-1.5 text-[11px] font-black uppercase tracking-wider transition ${
@@ -222,7 +232,7 @@ export default function DriverLogsModal({
               ))}
               {hasMore && (
                 <div className="flex justify-center pb-2">
-                  <button type="button" className={secondaryBtn} onClick={() => void fetchLogs(logs[logs.length - 1]?.at)}>
+                  <button type="button" className={secondaryBtn} onClick={() => void fetchLogs(logs[logs.length - 1])}>
                     Régebbi események betöltése
                   </button>
                 </div>

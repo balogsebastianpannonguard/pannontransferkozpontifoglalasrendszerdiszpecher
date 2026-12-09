@@ -21,6 +21,7 @@ export async function GET(request: NextRequest) {
     const driverId = searchParams.get("driverId") || "";
     if (!ObjectId.isValid(driverId)) return NextResponse.json({ error: "Hiányzó sofőr" }, { status: 400 });
     const before = Number(searchParams.get("before")) || 0;
+    const beforeId = searchParams.get("beforeId") || "";
     const limit = Math.min(Math.max(Number(searchParams.get("limit")) || 200, 1), 500);
     const category = searchParams.get("category") || "";
 
@@ -31,14 +32,22 @@ export async function GET(request: NextRequest) {
     if (!staff) return NextResponse.json({ error: "A sofőr nem található" }, { status: 404 });
 
     const email = String(staff.email || "").trim().toLowerCase();
-    const query: Record<string, unknown> = {
-      $or: [{ driverId }, ...(email ? [{ driverEmail: email }] : [])],
-    };
-    if (before > 0) query.at = { $lt: before };
-    if (category) query.category = category;
+    const conditions: Record<string, unknown>[] = [
+      { $or: [{ driverId }, ...(email ? [{ driverEmail: email }] : [])] },
+    ];
+    // Lapozás: az azonos ezredmásodpercre eső bejegyzések se maradjanak ki.
+    if (before > 0) {
+      conditions.push(
+        ObjectId.isValid(beforeId)
+          ? { $or: [{ at: { $lt: before } }, { at: before, _id: { $lt: new ObjectId(beforeId) } }] }
+          : { at: { $lt: before } }
+      );
+    }
+    if (category) conditions.push({ category });
+    const query = { $and: conditions };
 
     const col = db.collection("driver_app_logs");
-    const rows = await col.find(query).sort({ at: -1 }).limit(limit + 1).toArray();
+    const rows = await col.find(query).sort({ at: -1, _id: -1 }).limit(limit + 1).toArray();
     const hasMore = rows.length > limit;
     const logs = rows.slice(0, limit).map((r) => ({
       id: r._id.toString(),

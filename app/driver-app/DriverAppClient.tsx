@@ -13,12 +13,14 @@ import {
   Mail,
   Phone,
   RefreshCw,
+  ScrollText,
   ShieldAlert,
   Smartphone,
   XCircle,
 } from "lucide-react";
 import type { DriverAppDriver, DriverAppOverview } from "@/lib/driver-app-overview";
 import { getStatusDisplay, type BookingStatus } from "@/lib/booking-status";
+import DriverLogsModal from "./DriverLogsModal";
 import { cardClass, formatHuDay, formatTs, labelClass, PageShell, secondaryBtn } from "../ride-groups/ui";
 
 function Pill({ ok, children }: { ok: boolean; children: React.ReactNode }) {
@@ -43,11 +45,13 @@ function DriverCard({
   attendanceConnected,
   saving,
   onToggle,
+  onOpenLogs,
 }: {
   d: DriverAppDriver;
   attendanceConnected: boolean;
   saving: boolean;
   onToggle: (enabled: boolean) => void;
+  onOpenLogs: () => void;
 }) {
   const initials = d.name
     .split(/\s+/)
@@ -132,10 +136,17 @@ function DriverCard({
         </div>
       )}
 
-      <div className="mt-4 flex flex-wrap gap-2">
+      <div className="mt-4 flex flex-wrap items-center gap-2">
         <Pill ok={d.hasAttendancePassword}>Jelenléti ív jelszó</Pill>
         <Pill ok={d.hasOwnPassword}>Saját jelszó</Pill>
         <Pill ok={d.hasDirectLink}>Egyedi belépési link</Pill>
+        <button
+          type="button"
+          onClick={onOpenLogs}
+          className="ml-auto inline-flex items-center gap-1.5 rounded-full border border-indigo-200 bg-indigo-50 px-3.5 py-1.5 text-[11px] font-black uppercase tracking-wider text-indigo-700 transition hover:bg-indigo-100"
+        >
+          <ScrollText className="h-3.5 w-3.5" /> Logok
+        </button>
       </div>
 
       <div className="mt-4 grid grid-cols-2 gap-3 sm:grid-cols-4">
@@ -199,6 +210,7 @@ export default function DriverAppClient() {
   const [error, setError] = useState<string | null>(null);
   const [loading, setLoading] = useState(true);
   const [savingId, setSavingId] = useState<string | null>(null);
+  const [logsDriver, setLogsDriver] = useState<{ id: string; name: string; email: string } | null>(null);
 
   const fetchData = useCallback(async () => {
     try {
@@ -260,6 +272,7 @@ export default function DriverAppClient() {
 
   return (
     <PageShell>
+      {logsDriver && <DriverLogsModal key={logsDriver.id} driver={logsDriver} onClose={() => setLogsDriver(null)} />}
       <div className="mb-6 flex flex-wrap items-center justify-between gap-3">
         <div className="flex items-center gap-3">
           <Link href="/" className={secondaryBtn} aria-label="Vissza">
@@ -344,6 +357,7 @@ export default function DriverAppClient() {
               attendanceConnected={data?.attendanceConnected ?? false}
               saving={savingId === d.id}
               onToggle={(enabled) => void toggleAccess(d, enabled)}
+              onOpenLogs={() => setLogsDriver({ id: d.id, name: d.name, email: d.email })}
             />
           ))}
           {data && drivers.length === 0 && (

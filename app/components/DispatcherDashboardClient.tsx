@@ -1080,7 +1080,7 @@ export default function DispatcherDashboardClient({
       {
         id: "notifications",
         label: "Értesítések",
-        subtitle: "Minden rendszeresemény",
+        subtitle: "Rendszeresemények",
         icon: <Bell className="w-5 h-5" />,
         badge: unreadBookingCount + unreadModificationCount > 0
           ? unreadBookingCount + unreadModificationCount
@@ -1119,7 +1119,7 @@ export default function DispatcherDashboardClient({
             {
               id: "driver-app" as NavItemId,
               label: "Sofőr applikáció",
-              subtitle: "Csak admin · sofőrök az appban",
+              subtitle: "Csak admin · Sofőr app",
               icon: <Smartphone className="w-5 h-5" />,
               accent: "from-emerald-500 to-teal-600",
             },
@@ -1162,7 +1162,7 @@ export default function DispatcherDashboardClient({
       {
         id: "documentation",
         label: "Dokumentáció",
-        subtitle: "Rendszer használati útmutató",
+        subtitle: "Használati útmutató",
         icon: <BookOpen className="w-5 h-5" />,
       },
       {
@@ -1783,7 +1783,7 @@ export default function DispatcherDashboardClient({
       </div>
       <div className="relative z-10 flex min-h-screen w-full">
         <aside
-          className={`${sidebarCollapsed ? "w-[84px]" : "w-[280px]"} shrink-0 bg-white/85 backdrop-blur-2xl border-r border-slate-200/70 flex flex-col sticky top-0 h-screen overflow-hidden transition-[width] duration-300 ease-[cubic-bezier(0.22,1,0.36,1)]`}
+          className={`${sidebarCollapsed ? "w-[84px]" : "w-[292px]"} shrink-0 bg-white/85 backdrop-blur-2xl border-r border-slate-200/70 flex flex-col sticky top-0 h-screen overflow-hidden transition-[width] duration-300 ease-[cubic-bezier(0.22,1,0.36,1)]`}
         >
           {/* Logo */}
           <div className={`${sidebarCollapsed ? "px-0 pt-6 pb-5 flex justify-center" : "px-6 pt-6 pb-5"} border-b border-slate-200/70`}>
@@ -1805,9 +1805,9 @@ export default function DispatcherDashboardClient({
                 <span className="text-white font-black text-lg tracking-tight">P</span>
                 <div className="absolute -bottom-0.5 -right-0.5 w-3.5 h-3.5 rounded-full bg-gradient-to-br from-amber-400 to-amber-600 ring-2 ring-white" />
               </div>
-              <div className="flex flex-col leading-tight">
-                <span className="font-serif text-[15px] font-bold tracking-tight text-slate-900">Diszpécser Központ</span>
-                <span className="text-[10px] font-black tracking-[0.22em] text-slate-400 uppercase">Pannon Transfer</span>
+              <div className="flex min-w-0 flex-1 flex-col leading-tight">
+                <span className="truncate font-serif text-[15px] font-bold tracking-tight text-slate-900">Diszpécser Központ</span>
+                <span className="truncate text-[10px] font-black tracking-[0.18em] text-slate-400 uppercase">Pannon Transfer</span>
               </div>
             </div>
             )}
@@ -1859,6 +1859,7 @@ export default function DispatcherDashboardClient({
                       onFocus={(e) => showRailTip(e, item.label, item.subtitle)}
                       onBlur={() => setRailTip(null)}
                       aria-label={sidebarCollapsed ? item.label : undefined}
+                      title={sidebarCollapsed ? undefined : `${item.label} – ${item.subtitle}`}
                       className={`w-full flex items-center whitespace-nowrap ${sidebarCollapsed ? "justify-center gap-0 px-0" : "gap-3 px-3"} py-2.5 rounded-xl text-sm font-semibold transition-[background-color,box-shadow,color,scale] duration-300 ease-[cubic-bezier(0.22,1,0.36,1)] active:scale-[0.98] group relative ${
                         isActive
                           ? "text-white"
@@ -1887,10 +1888,10 @@ export default function DispatcherDashboardClient({
                         )}
                       </span>
                       {!sidebarCollapsed && (<>
-                      <span className="relative flex-1 text-left flex flex-col items-start leading-tight">
-                        <span className={`text-[13.5px] transition-colors duration-300 ${isActive ? "text-white" : ""}`}>{item.label}</span>
+                      <span className="relative min-w-0 flex-1 text-left flex flex-col items-stretch leading-tight">
+                        <span className={`truncate text-[13.5px] transition-colors duration-300 ${isActive ? "text-white" : ""}`}>{item.label}</span>
                         {item.subtitle && (
-                          <span className={`text-[10.5px] font-medium mt-0.5 transition-colors duration-300 ${isActive ? "text-slate-300" : "text-slate-400"}`}>{item.subtitle}</span>
+                          <span className={`truncate text-[10.5px] font-medium mt-0.5 transition-colors duration-300 ${isActive ? "text-slate-300" : "text-slate-400"}`}>{item.subtitle}</span>
                         )}
                       </span>
                       {item.locked && (

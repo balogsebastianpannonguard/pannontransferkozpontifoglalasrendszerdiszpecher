@@ -464,7 +464,7 @@ export default function GlobalSearch({
           aria-autocomplete="list"
           autoComplete="off"
           spellCheck={false}
-          placeholder="Keresés (foglalás, ügyfél, jármű)…"
+          placeholder="Keresés…" title="Keresés: foglalás, ügyfél, jármű"
           onChange={(e) => {
             setQuery(e.target.value);
             setActiveIndex(0);

@@ -21,6 +21,7 @@ import {
 import type { DriverAppDriver, DriverAppOverview } from "@/lib/driver-app-overview";
 import { getStatusDisplay, type BookingStatus } from "@/lib/booking-status";
 import DriverLogsModal from "./DriverLogsModal";
+import DeviceLockSection from "./DeviceLockSection";
 import { cardClass, formatHuDay, formatTs, labelClass, PageShell, secondaryBtn } from "../ride-groups/ui";
 
 function Pill({ ok, children }: { ok: boolean; children: React.ReactNode }) {
@@ -46,12 +47,16 @@ function DriverCard({
   saving,
   onToggle,
   onOpenLogs,
+  appUrl,
+  onChanged,
 }: {
   d: DriverAppDriver;
   attendanceConnected: boolean;
   saving: boolean;
   onToggle: (enabled: boolean) => void;
   onOpenLogs: () => void;
+  appUrl: string;
+  onChanged: () => void;
 }) {
   const initials = d.name
     .split(/\s+/)
@@ -149,6 +154,8 @@ function DriverCard({
         </button>
       </div>
 
+      <DeviceLockSection d={d} appUrl={appUrl} onChanged={onChanged} />
+
       <div className="mt-4 grid grid-cols-2 gap-3 sm:grid-cols-4">
         <div className="rounded-2xl border border-slate-200/80 bg-slate-50/80 px-3 py-2.5">
           <div className={labelClass}>Utolsó belépés</div>
@@ -226,6 +233,8 @@ export default function DriverAppClient() {
       setLoading(false);
     }
   }, []);
+
+  const silentReload = useCallback(() => void fetchData(), [fetchData]);
 
   const load = useCallback(() => {
     setLoading(true);
@@ -372,6 +381,8 @@ export default function DriverAppClient() {
               saving={savingId === d.id}
               onToggle={(enabled) => void toggleAccess(d, enabled)}
               onOpenLogs={() => setLogsFor(d.id)}
+              appUrl={data?.appUrl || ""}
+              onChanged={silentReload}
             />
           ))}
           {data && drivers.length === 0 && (

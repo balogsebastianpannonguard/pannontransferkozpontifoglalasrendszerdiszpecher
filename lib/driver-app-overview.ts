@@ -52,6 +52,29 @@ export interface DriverAppDriver {
   /** Kiosztott, de még ki nem küldött fuvarok (közelgők). */
   notSentUpcomingTrips: number;
   inProgressTrip: DriverAppTrip | null;
+  /** Készülékzár: a fiók csak párosított készülékről használható (pannontransfersoforok: lib/device-lock.ts). */
+  deviceLockEnabled: boolean;
+  devices: DriverAppDevice[];
+  /** Folyamatban lévő (még fel nem használt) párosító kód lejárata. A kód maga nem olvasható vissza. */
+  pairingExpiresAt: number | null;
+}
+
+export interface DriverAppDevice {
+  id: string;
+  /** Olvasható megnevezés: típus (pl. 25099RP13G) vagy rendszer + böngésző. */
+  label: string;
+  platform: string;
+  screen: string;
+  pairedAt: number | null;
+  pairedBy: string;
+  lastSeenAt: number | null;
+}
+
+function deviceLabel(model: string, ua: string): string {
+  if (model) return model;
+  const os = /iPhone/.test(ua) ? "iPhone" : /iPad/.test(ua) ? "iPad" : /Android/.test(ua) ? "Android" : /Mac OS X/.test(ua) ? "Mac" : /Windows/.test(ua) ? "Windows" : "";
+  const browser = /Edg\//.test(ua) ? "Edge" : /CriOS|Chrome\//.test(ua) ? "Chrome" : /Firefox\//.test(ua) ? "Firefox" : /Safari\//.test(ua) ? "Safari" : "";
+  return [os, browser].filter(Boolean).join(" · ") || "Ismeretlen készülék";
 }
 
 export interface DriverAppOverview {
@@ -91,6 +114,9 @@ export async function getDriverAppOverview(): Promise<DriverAppOverview> {
           hashedPassword: 1,
           directLoginTokenHash: 1,
           lastLoginAt: 1,
+          driverAppDeviceLock: 1,
+          driverAppDevices: 1,
+          "driverAppPairing.expiresAt": 1,
         },
       }
     )
@@ -180,6 +206,20 @@ export async function getDriverAppOverview(): Promise<DriverAppOverview> {
         : 0,
       notSentUpcomingTrips: mine.filter((b) => b.driverNotified !== true && upcoming(b) && b.status !== "pending").length,
       inProgressTrip: inProgress ? toTrip(inProgress) : null,
+      deviceLockEnabled: s.driverAppDeviceLock === true,
+      devices: (Array.isArray(s.driverAppDevices) ? (s.driverAppDevices as Record<string, unknown>[]) : []).map((dev) => ({
+        id: String(dev.id || ""),
+        label: deviceLabel(String(dev.model || ""), String(dev.userAgent || "")),
+        platform: String(dev.platform || ""),
+        screen: String(dev.screen || ""),
+        pairedAt: toTs(dev.pairedAt),
+        pairedBy: String(dev.pairedBy || ""),
+        lastSeenAt: toTs(dev.lastSeenAt),
+      })),
+      pairingExpiresAt: (() => {
+        const exp = toTs((s.driverAppPairing as { expiresAt?: unknown } | undefined)?.expiresAt);
+        return exp && exp > Date.now() ? exp : null;
+      })(),
     };
   });
 
@@ -216,6 +256,90 @@ export async function setDriverAppAccess(
         updatedAt: now,
       },
     },
+    { returnDocument: "after", projection: { name: 1, email: 1 } }
+  );
+  if (!res) return null;
+  return { name: String(res.name || ""), email: String(res.email || "") };
+}
+
+/* ------------------------------------------------------------------ */
+/*  Készülékhez kötés                                                  */
+/* ------------------------------------------------------------------ */
+
+export const PAIRING_CODE_TTL_MS = 15 * 60 * 1000;
+
+type DriverRef = { name: string; email: string };
+
+async function driverCollection() {
+  const { ObjectId } = await import("mongodb");
+  const db = await getMongoDb();
+  return { ObjectId, col: db.collection("staff_users") };
+}
+
+/**
+ * Egyszer használatos, 15 percig érvényes párosító kód egy sofőr fiókjához. A kódot a
+ * készüléken a Sofőr app /eszkoz oldalán kell beírni; a párosítás bekapcsolja a készülékzárat.
+ * Az adatbázisban csak a kód lenyomata tárolódik, a kód itt adódik vissza egyetlen alkalommal.
+ */
+export async function createDevicePairingCode(
+  driverId: string,
+  actorEmail: string
+): Promise<(DriverRef & { code: string; expiresAt: number }) | null> {
+  const { ObjectId, col } = await driverCollection();
+  if (!ObjectId.isValid(driverId)) return null;
+  const { createHash, randomInt } = await import("crypto");
+  const code = String(randomInt(0, 100_000_000)).padStart(8, "0");
+  const now = Date.now();
+  const expiresAt = now + PAIRING_CODE_TTL_MS;
+  const res = await col.findOneAndUpdate(
+    { _id: new ObjectId(driverId), role: "driver" },
+    {
+      $set: {
+        driverAppPairing: {
+          codeHash: createHash("sha256").update(code).digest("hex"),
+          expiresAt,
+          createdAt: now,
+          createdBy: actorEmail,
+        },
+        updatedAt: now,
+      },
+    },
+    { returnDocument: "after", projection: { name: 1, email: 1 } }
+  );
+  if (!res) return null;
+  return { name: String(res.name || ""), email: String(res.email || ""), code, expiresAt };
+}
+
+/** Készülékzár ki/bekapcsolása. Bekapcsolni csak akkor lehet, ha van párosított készülék. */
+export async function setDriverDeviceLock(
+  driverId: string,
+  enabled: boolean,
+  actorEmail: string
+): Promise<DriverRef | "no-device" | null> {
+  const { ObjectId, col } = await driverCollection();
+  if (!ObjectId.isValid(driverId)) return null;
+  const now = Date.now();
+  const filter: Record<string, unknown> = { _id: new ObjectId(driverId), role: "driver" };
+  if (enabled) filter["driverAppDevices.0"] = { $exists: true };
+  const res = await col.findOneAndUpdate(
+    filter,
+    { $set: { driverAppDeviceLock: enabled, driverAppDeviceLockChangedAt: now, driverAppDeviceLockChangedBy: actorEmail, updatedAt: now } },
+    { returnDocument: "after", projection: { name: 1, email: 1 } }
+  );
+  if (!res) {
+    if (enabled && (await col.countDocuments({ _id: new ObjectId(driverId), role: "driver" })) > 0) return "no-device";
+    return null;
+  }
+  return { name: String(res.name || ""), email: String(res.email || "") };
+}
+
+/** Párosított készülék eltávolítása (a zár bekapcsolva marad: az a készülék többé nem léphet be). */
+export async function removeDriverDevice(driverId: string, deviceId: string): Promise<DriverRef | null> {
+  const { ObjectId, col } = await driverCollection();
+  if (!ObjectId.isValid(driverId) || !deviceId) return null;
+  const res = await col.findOneAndUpdate(
+    { _id: new ObjectId(driverId), role: "driver", "driverAppDevices.id": deviceId },
+    { $pull: { driverAppDevices: { id: deviceId } }, $set: { updatedAt: Date.now() } } as Record<string, unknown>,
     { returnDocument: "after", projection: { name: 1, email: 1 } }
   );
   if (!res) return null;

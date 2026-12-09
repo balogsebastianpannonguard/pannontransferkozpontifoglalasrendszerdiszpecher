@@ -1,6 +1,12 @@
 import { NextRequest, NextResponse } from "next/server";
 import { getCurrentSession, isVerifiedAdmin } from "@/lib/auth";
-import { getDriverAppOverview, setDriverAppAccess } from "@/lib/driver-app-overview";
+import {
+  createDevicePairingCode,
+  getDriverAppOverview,
+  removeDriverDevice,
+  setDriverAppAccess,
+  setDriverDeviceLock,
+} from "@/lib/driver-app-overview";
 import { createAuditLog } from "@/lib/audit-logs";
 
 export const dynamic = "force-dynamic";
@@ -28,8 +34,54 @@ export async function PATCH(request: NextRequest) {
     return NextResponse.json({ error: "Csak admin érheti el" }, { status: 403 });
   }
   try {
-    const body = (await request.json().catch(() => ({}))) as { driverId?: unknown; enabled?: unknown };
+    const body = (await request.json().catch(() => ({}))) as {
+      driverId?: unknown;
+      enabled?: unknown;
+      action?: unknown;
+      deviceId?: unknown;
+    };
     const driverId = typeof body.driverId === "string" ? body.driverId : "";
+    const action = typeof body.action === "string" ? body.action : "";
+
+    // --- Készülékhez kötés ---
+    if (action.startsWith("device.")) {
+      if (!driverId) return NextResponse.json({ error: "Hiányzó adat" }, { status: 400 });
+      const audit = (name: string, driver: { name: string; email: string }, extra: Record<string, unknown> = {}) =>
+        createAuditLog({
+          timestamp: Date.now(),
+          action: name,
+          actor: user.email,
+          targetType: "driver",
+          targetId: driverId,
+          details: JSON.stringify({ name: driver.name, email: driver.email, ...extra }),
+        });
+
+      if (action === "device.pairing") {
+        const res = await createDevicePairingCode(driverId, user.email);
+        if (!res) return NextResponse.json({ error: "A sofőr nem található" }, { status: 404 });
+        await audit("driver_app.device_pairing_created", res);
+        return NextResponse.json({ success: true, code: res.code, expiresAt: res.expiresAt });
+      }
+      if (action === "device.lock") {
+        if (typeof body.enabled !== "boolean") return NextResponse.json({ error: "Hiányzó adat" }, { status: 400 });
+        const res = await setDriverDeviceLock(driverId, body.enabled, user.email);
+        if (res === "no-device") {
+          return NextResponse.json({ error: "Előbb párosíts egy készüléket – enélkül a sofőr sehonnan nem tudna belépni." }, { status: 409 });
+        }
+        if (!res) return NextResponse.json({ error: "A sofőr nem található" }, { status: 404 });
+        await audit(body.enabled ? "driver_app.device_lock_enabled" : "driver_app.device_lock_disabled", res);
+        return NextResponse.json({ success: true, enabled: body.enabled });
+      }
+      if (action === "device.remove") {
+        const deviceId = typeof body.deviceId === "string" ? body.deviceId : "";
+        const res = await removeDriverDevice(driverId, deviceId);
+        if (!res) return NextResponse.json({ error: "A készülék nem található" }, { status: 404 });
+        await audit("driver_app.device_removed", res, { deviceId });
+        return NextResponse.json({ success: true });
+      }
+      return NextResponse.json({ error: "Ismeretlen művelet" }, { status: 400 });
+    }
+
     if (!driverId || typeof body.enabled !== "boolean") {
       return NextResponse.json({ error: "Hiányzó adat" }, { status: 400 });
     }

@@ -210,7 +210,9 @@ export default function DriverAppClient() {
   const [error, setError] = useState<string | null>(null);
   const [loading, setLoading] = useState(true);
   const [savingId, setSavingId] = useState<string | null>(null);
-  const [logsDriver, setLogsDriver] = useState<{ id: string; name: string; email: string } | null>(null);
+  // Napló ablak: sofőr azonosító, "all" = minden sofőr, null = zárva.
+  const [logsFor, setLogsFor] = useState<string | null>(null);
+  const closeLogs = useCallback(() => setLogsFor(null), []);
 
   const fetchData = useCallback(async () => {
     try {
@@ -272,7 +274,13 @@ export default function DriverAppClient() {
 
   return (
     <PageShell>
-      {logsDriver && <DriverLogsModal key={logsDriver.id} driver={logsDriver} onClose={() => setLogsDriver(null)} />}
+      {logsFor && (
+        <DriverLogsModal
+          drivers={drivers.map((d) => ({ id: d.id, name: d.name, email: d.email }))}
+          initialDriverId={logsFor}
+          onClose={closeLogs}
+        />
+      )}
       <div className="mb-6 flex flex-wrap items-center justify-between gap-3">
         <div className="flex items-center gap-3">
           <Link href="/" className={secondaryBtn} aria-label="Vissza">
@@ -285,7 +293,13 @@ export default function DriverAppClient() {
             <p className="text-sm font-medium text-slate-500">Csak adminok látják · a Sofőr app sofőrjei és állapota</p>
           </div>
         </div>
-        <div className="flex gap-2">
+        <div className="flex flex-wrap gap-2">
+          <button
+            onClick={() => setLogsFor("all")}
+            className="inline-flex items-center gap-2 rounded-2xl bg-indigo-600 px-4 py-2.5 text-xs font-black uppercase tracking-wider text-white shadow-md shadow-indigo-600/25 transition hover:bg-indigo-700"
+          >
+            <ScrollText className="h-4 w-4" /> Logok
+          </button>
           {data?.appUrl && (
             <a href={data.appUrl} target="_blank" rel="noreferrer" className={secondaryBtn}>
               <ExternalLink className="h-4 w-4" /> App megnyitása
@@ -357,7 +371,7 @@ export default function DriverAppClient() {
               attendanceConnected={data?.attendanceConnected ?? false}
               saving={savingId === d.id}
               onToggle={(enabled) => void toggleAccess(d, enabled)}
-              onOpenLogs={() => setLogsDriver({ id: d.id, name: d.name, email: d.email })}
+              onOpenLogs={() => setLogsFor(d.id)}
             />
           ))}
           {data && drivers.length === 0 && (

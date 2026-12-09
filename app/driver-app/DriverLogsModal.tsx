@@ -19,6 +19,7 @@ import {
   Search,
   ShieldAlert,
   Smartphone,
+  TabletSmartphone,
   X,
 } from "lucide-react";
 
@@ -30,6 +31,8 @@ export interface LogsDriverOption {
   id: string;
   name: string;
   email: string;
+  /** A sofőr párosított készülékei (készülékkulcs azonosító → megnevezés). */
+  devices?: { id: string; label: string }[];
 }
 
 interface LogRow {
@@ -44,6 +47,8 @@ interface LogRow {
   driverId: string;
   driverName: string;
   driverEmail: string;
+  ip: string;
+  deviceKeyId: string;
 }
 
 interface Summary {
@@ -70,6 +75,9 @@ interface Visit {
   startAt: number;
   endAt: number;
   device: string;
+  /** A látogatás eseményeiben szereplő készülékkulcs azonosító (ha volt). */
+  deviceKeyId: string;
+  ip: string;
   rows: LogRow[]; // legújabb elöl
 }
 
@@ -79,6 +87,7 @@ interface Visit {
 
 const CATEGORIES: { id: string; label: string }[] = [
   { id: "auth", label: "Belépés" },
+  { id: "device", label: "Készülék" },
   { id: "trip", label: "Fuvarok" },
   { id: "waybill", label: "Menetlevél" },
   { id: "alarm", label: "Jelzések" },
@@ -88,17 +97,27 @@ const CATEGORIES: { id: string; label: string }[] = [
 ];
 
 /** A „Lényeg” nézetben csak ezek látszanak (kattintások, oldalváltások nélkül). */
-const KEY_CATEGORIES = new Set(["auth", "trip", "waybill", "alarm"]);
+const KEY_CATEGORIES = new Set(["auth", "device", "trip", "waybill", "alarm"]);
 
 const VISIT_GAP_MS = 10 * 60 * 1000;
 const LIVE_INTERVAL_MS = 8000;
 const VISIT_PREVIEW_ROWS = 30;
 
 function isFailedAuth(row: LogRow) {
-  return row.category === "auth" && /unknown|wrong|denied|disabled|blocked|revoked/.test(row.action);
+  return (
+    (row.category === "auth" || row.category === "device") &&
+    /unknown|wrong|denied|disabled|blocked|revoked|pair_failed/.test(row.action) &&
+    row.source !== "admin"
+  );
 }
 
 function metaOf(row: LogRow) {
+  if (row.category === "device") {
+    if (isFailedAuth(row)) {
+      return { icon: ShieldAlert, dot: "bg-rose-500", chip: "bg-rose-100 text-rose-700", tint: "border-rose-200 bg-rose-50/80", name: "Készülék" };
+    }
+    return { icon: TabletSmartphone, dot: "bg-violet-500", chip: "bg-violet-100 text-violet-700", tint: "border-violet-200 bg-violet-50/70", name: "Készülék" };
+  }
   if (row.category === "auth") {
     if (isFailedAuth(row)) {
       return { icon: ShieldAlert, dot: "bg-rose-500", chip: "bg-rose-100 text-rose-700", tint: "border-rose-200 bg-rose-50/80", name: "Belépés" };
@@ -233,13 +252,15 @@ function buildVisits(rows: LogRow[], nameOf: (row: LogRow) => string): Visit[] {
     const dk = driverKeyOf(row);
     let visit = open.get(dk);
     if (!visit || row.at - visit.endAt > VISIT_GAP_MS) {
-      visit = { key: `${dk}-${row.id}`, driverKey: dk, driverName: nameOf(row), startAt: row.at, endAt: row.at, device: "", rows: [] };
+      visit = { key: `${dk}-${row.id}`, driverKey: dk, driverName: nameOf(row), startAt: row.at, endAt: row.at, device: "", deviceKeyId: "", ip: "", rows: [] };
       open.set(dk, visit);
       visits.push(visit);
     }
     visit.endAt = row.at;
     visit.rows.unshift(row);
     if (!visit.device) visit.device = deviceOf(row.userAgent);
+    if (!visit.deviceKeyId && row.deviceKeyId) visit.deviceKeyId = row.deviceKeyId;
+    if (!visit.ip && row.ip) visit.ip = row.ip;
   }
   return visits.sort((a, b) => b.endAt - a.endAt);
 }
@@ -303,8 +324,19 @@ function StatTile({
   );
 }
 
-function EventRow({ item, isNew, isLast }: { item: DisplayRow; isNew: boolean; isLast: boolean }) {
+function EventRow({
+  item,
+  isNew,
+  isLast,
+  deviceLabelOf,
+}: {
+  item: DisplayRow;
+  isNew: boolean;
+  isLast: boolean;
+  deviceLabelOf: (row: { driverId: string; deviceKeyId: string }) => string;
+}) {
   const row = item.first;
+  const trustedLabel = deviceLabelOf(row);
   const meta = metaOf(row);
   const Icon = meta.icon;
   const important = KEY_CATEGORIES.has(row.category);
@@ -346,6 +378,11 @@ function EventRow({ item, isNew, isLast }: { item: DisplayRow; isNew: boolean; i
             {timeFmt.format(new Date(row.at))}
           </time>
         </div>
+        {row.source === "admin" && (
+          <span className="mt-1 inline-flex rounded-md bg-slate-200 px-1.5 py-px text-[10px] font-black uppercase tracking-wider text-slate-600">
+            Admin művelet
+          </span>
+        )}
         {(code || parts.length > 0) && (
           <div className="mt-1 flex flex-wrap items-center gap-x-2 gap-y-1 text-[12px] font-medium leading-snug text-slate-500">
             {code && (
@@ -354,6 +391,13 @@ function EventRow({ item, isNew, isLast }: { item: DisplayRow; isNew: boolean; i
               </span>
             )}
             {parts.length > 0 && <span className="[overflow-wrap:anywhere]">{parts.join(" · ")}</span>}
+          </div>
+        )}
+        {(row.category === "auth" || row.category === "device") && row.source !== "admin" && (row.ip || row.userAgent) && (
+          <div className="mt-1 text-[11px] font-medium text-slate-400 [overflow-wrap:anywhere]">
+            {[deviceOf(row.userAgent), row.ip ? `IP: ${row.ip}` : "", trustedLabel ? `Készülékkulcs: ${trustedLabel}` : row.deviceKeyId ? "Készülékkulcs: nem ehhez a fiókhoz párosított" : "Készülékkulcs: nincs"]
+              .filter(Boolean)
+              .join(" · ")}
           </div>
         )}
       </div>
@@ -366,12 +410,15 @@ function VisitCard({
   showDriver,
   newIds,
   now,
+  deviceLabelOf,
 }: {
   visit: Visit;
   showDriver: boolean;
   newIds: Set<string>;
   now: number;
+  deviceLabelOf: (row: { driverId: string; deviceKeyId: string }) => string;
 }) {
+  const pairedLabel = visit.deviceKeyId ? deviceLabelOf({ driverId: visit.rows[0]?.driverId || "", deviceKeyId: visit.deviceKeyId }) : "";
   const [open, setOpen] = useState(true);
   const [showAll, setShowAll] = useState(false);
   const display = useMemo(() => collapseRows(visit.rows), [visit.rows]);
@@ -382,7 +429,8 @@ function VisitCard({
     const list: { text: string; cls: string }[] = [];
     const failed = count(isFailedAuth);
     if (count((r) => r.action === "login.success") > 0) list.push({ text: "Belépett", cls: "bg-emerald-100 text-emerald-700" });
-    if (failed > 0) list.push({ text: `${failed} sikertelen belépés`, cls: "bg-rose-100 text-rose-700" });
+    if (failed > 0) list.push({ text: `${failed} elutasított kísérlet`, cls: "bg-rose-100 text-rose-700" });
+    if (count((r) => r.action === "device.paired") > 0) list.push({ text: "Készülék párosítva", cls: "bg-violet-100 text-violet-700" });
     const ack = count((r) => r.action === "trip.acknowledged");
     const started = count((r) => r.action === "trip.started");
     const done = count((r) => r.action === "trip.completed");
@@ -438,7 +486,20 @@ function VisitCard({
                 <span>{visit.device}</span>
               </>
             )}
+            {visit.ip && (
+              <>
+                <span className="text-slate-300">•</span>
+                <span>IP: {visit.ip}</span>
+              </>
+            )}
           </div>
+          {pairedLabel && (
+            <div className="mt-1.5">
+              <span className="inline-flex items-center gap-1 rounded-full bg-violet-100 px-2 py-px text-[10.5px] font-bold text-violet-700">
+                <TabletSmartphone className="h-3 w-3" /> Párosított készülék: {pairedLabel}
+              </span>
+            </div>
+          )}
           {highlights.length > 0 && (
             <div className="mt-1.5 flex flex-wrap gap-1.5">
               {highlights.map((h) => (
@@ -455,7 +516,7 @@ function VisitCard({
         <div className="border-t border-slate-100 px-3 pb-2 pt-3 sm:px-4">
           <ol>
             {visible.map((item, i) => (
-              <EventRow key={item.key} item={item} isNew={newIds.has(item.first.id)} isLast={i === visible.length - 1} />
+              <EventRow key={item.key} item={item} isNew={newIds.has(item.first.id)} isLast={i === visible.length - 1} deviceLabelOf={deviceLabelOf} />
             ))}
           </ol>
           {display.length > VISIT_PREVIEW_ROWS && (
@@ -480,11 +541,14 @@ function VisitCard({
 export default function DriverLogsModal({
   drivers,
   initialDriverId,
+  initialCategory = "",
   onClose,
 }: {
   drivers: LogsDriverOption[];
   /** Sofőr azonosító, vagy "all" = minden sofőr együtt. */
   initialDriverId: string;
+  /** Előre kiválasztott fajta (pl. "device" = készülék események). */
+  initialCategory?: string;
   onClose: () => void;
 }) {
   const [driverId, setDriverId] = useState(initialDriverId);
@@ -496,7 +560,7 @@ export default function DriverLogsModal({
   const [error, setError] = useState<string | null>(null);
   const [live, setLive] = useState(true);
   const [mode, setMode] = useState<"all" | "key">("all");
-  const [category, setCategory] = useState("");
+  const [category, setCategory] = useState(initialCategory);
   const [search, setSearch] = useState("");
   const [newIds, setNewIds] = useState<Set<string>>(new Set());
   const [now, setNow] = useState(0);
@@ -512,6 +576,16 @@ export default function DriverLogsModal({
     (row: LogRow) => {
       const known = drivers.find((d) => d.id === row.driverId || (!!row.driverEmail && d.email.toLowerCase() === row.driverEmail));
       return known?.name || row.driverName || row.driverEmail || "Ismeretlen";
+    },
+    [drivers]
+  );
+
+  /** A sorhoz tartozó készülékkulcs megnevezése, ha a sofőr egyik párosított készüléke. */
+  const deviceLabelOf = useCallback(
+    (row: { driverId: string; deviceKeyId: string }) => {
+      if (!row.deviceKeyId) return "";
+      const owner = drivers.find((d) => d.id === row.driverId);
+      return owner?.devices?.find((dev) => dev.id === row.deviceKeyId)?.label || "";
     },
     [drivers]
   );
@@ -658,7 +732,7 @@ export default function DriverLogsModal({
     return modeRows.filter((r) => {
       if (category && r.category !== category) return false;
       if (!q) return true;
-      return `${r.label} ${r.detail} ${nameOf(r)} ${deviceOf(r.userAgent)}`.toLocaleLowerCase("hu").includes(q);
+      return `${r.label} ${r.detail} ${nameOf(r)} ${deviceOf(r.userAgent)} ${r.ip}`.toLocaleLowerCase("hu").includes(q);
     });
   }, [modeRows, category, search, nameOf]);
 
@@ -676,9 +750,9 @@ export default function DriverLogsModal({
   }, [filtered, nameOf]);
 
   const exportCsv = () => {
-    const header = ["Időpont", "Sofőr", "Fajta", "Esemény", "Részlet", "Eszköz"];
+    const header = ["Időpont", "Sofőr", "Fajta", "Esemény", "Részlet", "Eszköz", "IP-cím", "Párosított készülék"];
     const lines = filtered.map((r) =>
-      [fullFmt.format(new Date(r.at)), nameOf(r), metaOf(r).name, r.label, r.detail, deviceOf(r.userAgent)].map(csvCell).join(";")
+      [fullFmt.format(new Date(r.at)), nameOf(r), metaOf(r).name, r.label, r.detail, deviceOf(r.userAgent), r.ip, deviceLabelOf(r)].map(csvCell).join(";")
     );
     const blob = new Blob(["﻿" + [header.map(csvCell).join(";"), ...lines].join("\r\n")], { type: "text/csv;charset=utf-8" });
     const url = URL.createObjectURL(blob);
@@ -804,8 +878,8 @@ export default function DriverLogsModal({
               icon={ShieldAlert}
               label="Sikertelen"
               value={summary ? String(summary.failed7) : "–"}
-              hint="belépés · 7 nap"
-              title="Sikertelen vagy elutasított belépési kísérletek az elmúlt 7 napban"
+              hint="kísérlet · 7 nap"
+              title="Sikertelen vagy elutasított belépési és párosítási kísérletek (más készülékről is) az elmúlt 7 napban"
               tone={summary && summary.failed7 > 0 ? "rose" : "slate"}
             />
             <StatTile icon={MapPin} label="Fuvar" value={summary ? String(summary.trips7) : "–"} hint="művelet · 7 nap" tone="blue" title="Fuvar visszaigazolások, indítások és lezárások az elmúlt 7 napban" />
@@ -935,7 +1009,7 @@ export default function DriverLogsModal({
                     </div>
                     <div className="space-y-3">
                       {day.visits.map((visit) => (
-                        <VisitCard key={visit.key} visit={visit} showDriver={allDrivers} newIds={newIds} now={now} />
+                        <VisitCard key={visit.key} visit={visit} showDriver={allDrivers} newIds={newIds} now={now} deviceLabelOf={deviceLabelOf} />
                       ))}
                     </div>
                   </div>

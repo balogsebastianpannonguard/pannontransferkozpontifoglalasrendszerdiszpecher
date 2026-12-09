@@ -1,7 +1,7 @@
 "use client";
 
 import { useEffect, useState } from "react";
-import { Copy, Loader2, Lock, LockOpen, ShieldCheck, TabletSmartphone, Trash2, X } from "lucide-react";
+import { Copy, Loader2, Lock, LockOpen, ScrollText, ShieldAlert, ShieldCheck, TabletSmartphone, Trash2, X } from "lucide-react";
 import type { DriverAppDriver } from "@/lib/driver-app-overview";
 import { formatTs } from "../ride-groups/ui";
 
@@ -20,11 +20,14 @@ export default function DeviceLockSection({
   d,
   appUrl,
   onChanged,
+  onOpenLogs,
 }: {
   d: DriverAppDriver;
   appUrl: string;
   /** Csendes újratöltés (a kártya adatai frissülnek). */
   onChanged: () => void;
+  /** A sofőr naplójának megnyitása a készülék eseményekre szűrve. */
+  onOpenLogs: () => void;
 }) {
   const [busy, setBusy] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -116,6 +119,9 @@ export default function DeviceLockSection({
           </div>
         </div>
         <div className="flex flex-wrap gap-2">
+          <button type="button" onClick={onOpenLogs} className={`${smallBtn} border-violet-200 bg-violet-50 text-violet-700 hover:bg-violet-100`}>
+            <ScrollText className="h-3.5 w-3.5" /> Készülék napló
+          </button>
           {d.deviceLockEnabled ? (
             <button type="button" disabled={busy !== null} onClick={() => void setLock(false)} className={`${smallBtn} border-slate-200 bg-white text-slate-700 hover:border-slate-300`}>
               {busy === "lock" ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <LockOpen className="h-3.5 w-3.5" />} Zár feloldása
@@ -206,6 +212,23 @@ export default function DeviceLockSection({
         </div>
       )}
 
+      {(d.deviceLockEnabled || d.deviceDeniedCount > 0) && (
+        <div
+          className={`mt-3 flex items-start gap-2 rounded-xl border px-3 py-2 text-[12.5px] font-bold ${
+            d.deviceDeniedCount > 0 ? "border-rose-200 bg-rose-50 text-rose-700" : "border-emerald-200 bg-emerald-50 text-emerald-800"
+          }`}
+        >
+          {d.deviceDeniedCount > 0 ? <ShieldAlert className="mt-px h-4 w-4 shrink-0" /> : <ShieldCheck className="mt-px h-4 w-4 shrink-0" />}
+          <span>
+            {d.deviceDeniedCount > 0
+              ? `Más készülékről ${d.deviceDeniedCount} alkalommal próbáltak belépni ezzel a fiókkal – mindet elutasítottuk. Utoljára: ${
+                  d.deviceDeniedLastAt ? formatTs(d.deviceDeniedLastAt) : "–"
+                }. A részletek a Készülék naplóban.`
+              : "Más készülékről még senki nem próbált belépni ezzel a fiókkal."}
+          </span>
+        </div>
+      )}
+
       {d.devices.length > 0 && (
         <ul className="mt-3 space-y-2">
           {d.devices.map((dev) => (
@@ -220,7 +243,18 @@ export default function DeviceLockSection({
                 </div>
                 <div className="text-[11.5px] font-medium text-slate-500">
                   Párosítva: {dev.pairedAt ? formatTs(dev.pairedAt) : "–"}
-                  {dev.pairedBy ? ` · ${dev.pairedBy}` : ""} · Utoljára belépett innen: {dev.lastSeenAt && dev.lastSeenAt !== dev.pairedAt ? formatTs(dev.lastSeenAt) : "még nem"}
+                  {dev.pairedBy ? ` · ${dev.pairedBy}` : ""}
+                </div>
+                <div className="mt-1.5 flex flex-wrap gap-1.5 text-[11px] font-bold">
+                  <span className="rounded-lg bg-slate-100 px-2 py-1 text-slate-700">
+                    Utolsó belépés: {dev.lastLoginAt ? formatTs(dev.lastLoginAt) : "még nem volt"}
+                  </span>
+                  <span className="rounded-lg bg-slate-100 px-2 py-1 text-slate-700">
+                    Utoljára használva: {dev.lastSeenAt && dev.lastSeenAt !== dev.pairedAt ? formatTs(dev.lastSeenAt) : "még nem"}
+                  </span>
+                  <span className="rounded-lg bg-slate-100 px-2 py-1 text-slate-700">
+                    {dev.loginCount} belépés · {dev.openCount} megnyitás
+                  </span>
                 </div>
               </div>
               {confirmRemove === dev.id ? (

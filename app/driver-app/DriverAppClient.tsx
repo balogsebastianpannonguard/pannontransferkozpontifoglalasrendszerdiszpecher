@@ -49,6 +49,7 @@ function DriverCard({
   onOpenLogs,
   appUrl,
   onChanged,
+  onOpenDeviceLogs,
 }: {
   d: DriverAppDriver;
   attendanceConnected: boolean;
@@ -57,6 +58,7 @@ function DriverCard({
   onOpenLogs: () => void;
   appUrl: string;
   onChanged: () => void;
+  onOpenDeviceLogs: () => void;
 }) {
   const initials = d.name
     .split(/\s+/)
@@ -154,7 +156,7 @@ function DriverCard({
         </button>
       </div>
 
-      <DeviceLockSection d={d} appUrl={appUrl} onChanged={onChanged} />
+      <DeviceLockSection d={d} appUrl={appUrl} onChanged={onChanged} onOpenLogs={onOpenDeviceLogs} />
 
       <div className="mt-4 grid grid-cols-2 gap-3 sm:grid-cols-4">
         <div className="rounded-2xl border border-slate-200/80 bg-slate-50/80 px-3 py-2.5">
@@ -218,7 +220,7 @@ export default function DriverAppClient() {
   const [loading, setLoading] = useState(true);
   const [savingId, setSavingId] = useState<string | null>(null);
   // Napló ablak: sofőr azonosító, "all" = minden sofőr, null = zárva.
-  const [logsFor, setLogsFor] = useState<string | null>(null);
+  const [logsFor, setLogsFor] = useState<{ id: string; category: string } | null>(null);
   const closeLogs = useCallback(() => setLogsFor(null), []);
 
   const fetchData = useCallback(async () => {
@@ -285,8 +287,14 @@ export default function DriverAppClient() {
     <PageShell>
       {logsFor && (
         <DriverLogsModal
-          drivers={drivers.map((d) => ({ id: d.id, name: d.name, email: d.email }))}
-          initialDriverId={logsFor}
+          drivers={drivers.map((d) => ({
+            id: d.id,
+            name: d.name,
+            email: d.email,
+            devices: d.devices.map((dev) => ({ id: dev.id, label: dev.label })),
+          }))}
+          initialDriverId={logsFor.id}
+          initialCategory={logsFor.category}
           onClose={closeLogs}
         />
       )}
@@ -304,7 +312,7 @@ export default function DriverAppClient() {
         </div>
         <div className="flex flex-wrap gap-2">
           <button
-            onClick={() => setLogsFor("all")}
+            onClick={() => setLogsFor({ id: "all", category: "" })}
             className="inline-flex items-center gap-2 rounded-2xl bg-indigo-600 px-4 py-2.5 text-xs font-black uppercase tracking-wider text-white shadow-md shadow-indigo-600/25 transition hover:bg-indigo-700"
           >
             <ScrollText className="h-4 w-4" /> Logok
@@ -380,7 +388,8 @@ export default function DriverAppClient() {
               attendanceConnected={data?.attendanceConnected ?? false}
               saving={savingId === d.id}
               onToggle={(enabled) => void toggleAccess(d, enabled)}
-              onOpenLogs={() => setLogsFor(d.id)}
+              onOpenLogs={() => setLogsFor({ id: d.id, category: "" })}
+              onOpenDeviceLogs={() => setLogsFor({ id: d.id, category: "device" })}
               appUrl={data?.appUrl || ""}
               onChanged={silentReload}
             />

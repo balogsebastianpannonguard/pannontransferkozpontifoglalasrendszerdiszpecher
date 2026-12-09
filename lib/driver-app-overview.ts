@@ -57,6 +57,9 @@ export interface DriverAppDriver {
   devices: DriverAppDevice[];
   /** Folyamatban lévő (még fel nem használt) párosító kód lejárata. A kód maga nem olvasható vissza. */
   pairingExpiresAt: number | null;
+  /** Más (nem párosított) készülékről jövő, elutasított kísérletek. */
+  deviceDeniedCount: number;
+  deviceDeniedLastAt: number | null;
 }
 
 export interface DriverAppDevice {
@@ -67,7 +70,11 @@ export interface DriverAppDevice {
   screen: string;
   pairedAt: number | null;
   pairedBy: string;
+  /** Utolsó használat (app megnyitása vagy belépés) erről a készülékről. */
   lastSeenAt: number | null;
+  lastLoginAt: number | null;
+  loginCount: number;
+  openCount: number;
 }
 
 function deviceLabel(model: string, ua: string): string {
@@ -117,6 +124,8 @@ export async function getDriverAppOverview(): Promise<DriverAppOverview> {
           driverAppDeviceLock: 1,
           driverAppDevices: 1,
           "driverAppPairing.expiresAt": 1,
+          driverAppDeviceDeniedCount: 1,
+          driverAppDeviceDeniedLastAt: 1,
         },
       }
     )
@@ -215,7 +224,12 @@ export async function getDriverAppOverview(): Promise<DriverAppOverview> {
         pairedAt: toTs(dev.pairedAt),
         pairedBy: String(dev.pairedBy || ""),
         lastSeenAt: toTs(dev.lastSeenAt),
+        lastLoginAt: toTs(dev.lastLoginAt),
+        loginCount: Number(dev.loginCount) || 0,
+        openCount: Number(dev.openCount) || 0,
       })),
+      deviceDeniedCount: Number(s.driverAppDeviceDeniedCount) || 0,
+      deviceDeniedLastAt: toTs(s.driverAppDeviceDeniedLastAt),
       pairingExpiresAt: (() => {
         const exp = toTs((s.driverAppPairing as { expiresAt?: unknown } | undefined)?.expiresAt);
         return exp && exp > Date.now() ? exp : null;
@@ -344,4 +358,40 @@ export async function removeDriverDevice(driverId: string, deviceId: string): Pr
   );
   if (!res) return null;
   return { name: String(res.name || ""), email: String(res.email || "") };
+}
+
+/**
+ * Admin művelet beírása a Sofőr app tevékenységnaplójába (driver_app_logs), hogy a sofőr
+ * naplójában időrendben látszódjon az is, amit az admin állított rajta.
+ */
+export async function logDriverAppAdminEvent(entry: {
+  driverId: string;
+  driver: { name: string; email: string };
+  category: "device" | "auth";
+  action: string;
+  label: string;
+  actorEmail: string;
+  detail?: string;
+}): Promise<void> {
+  try {
+    const db = await getMongoDb();
+    const now = Date.now();
+    await db.collection("driver_app_logs").insertOne({
+      driverId: entry.driverId,
+      driverEmail: entry.driver.email.trim().toLowerCase(),
+      driverName: entry.driver.name,
+      category: entry.category,
+      action: entry.action,
+      label: entry.label,
+      detail: [entry.detail, `Admin: ${entry.actorEmail}`].filter(Boolean).join(" · "),
+      source: "admin",
+      at: now,
+      receivedAt: now,
+      userAgent: "",
+      ip: "",
+      deviceKeyId: "",
+    });
+  } catch (err) {
+    console.error("[driver-app] admin naplózás hiba", err);
+  }
 }

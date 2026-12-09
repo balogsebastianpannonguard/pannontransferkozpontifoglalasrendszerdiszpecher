@@ -84,7 +84,7 @@ export async function GET(request: NextRequest) {
       col.countDocuments(scoped({ at: { $gte: todayStart } })),
       col.countDocuments(scoped({ at: { $gte: weekAgo }, action: "login.success" })),
       col.countDocuments(
-        scoped({ at: { $gte: weekAgo }, category: "auth", action: { $regex: "^login\\.(?!success)" } })
+        scoped({ at: { $gte: weekAgo }, action: { $regex: "^(login\\.(?!success)|device\\.(session_denied|pair_failed))" } })
       ),
       col.countDocuments(scoped({ at: { $gte: weekAgo }, category: "trip", source: "server" })),
       col.countDocuments(scoped({ at: { $gte: weekAgo }, action: "waybill.saved" })),
@@ -104,6 +104,8 @@ export async function GET(request: NextRequest) {
       driverId: String(r.driverId || ""),
       driverName: String(r.driverName || ""),
       driverEmail: String(r.driverEmail || ""),
+      ip: String(r.ip || ""),
+      deviceKeyId: String(r.deviceKeyId || ""),
     }));
 
     return NextResponse.json({

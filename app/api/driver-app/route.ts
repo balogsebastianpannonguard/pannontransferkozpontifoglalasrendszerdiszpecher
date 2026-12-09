@@ -3,6 +3,7 @@ import { getCurrentSession, isVerifiedAdmin } from "@/lib/auth";
 import {
   createDevicePairingCode,
   getDriverAppOverview,
+  logDriverAppAdminEvent,
   removeDriverDevice,
   setDriverAppAccess,
   setDriverDeviceLock,
@@ -60,6 +61,7 @@ export async function PATCH(request: NextRequest) {
         const res = await createDevicePairingCode(driverId, user.email);
         if (!res) return NextResponse.json({ error: "A sofőr nem található" }, { status: 404 });
         await audit("driver_app.device_pairing_created", res);
+        await logDriverAppAdminEvent({ driverId, driver: res, category: "device", action: "device.pairing_created", label: "Admin párosító kódot kért ehhez a fiókhoz (15 percig érvényes)", actorEmail: user.email });
         return NextResponse.json({ success: true, code: res.code, expiresAt: res.expiresAt });
       }
       if (action === "device.lock") {
@@ -70,6 +72,16 @@ export async function PATCH(request: NextRequest) {
         }
         if (!res) return NextResponse.json({ error: "A sofőr nem található" }, { status: 404 });
         await audit(body.enabled ? "driver_app.device_lock_enabled" : "driver_app.device_lock_disabled", res);
+        await logDriverAppAdminEvent({
+          driverId,
+          driver: res,
+          category: "device",
+          action: body.enabled ? "device.lock_enabled" : "device.lock_disabled",
+          label: body.enabled
+            ? "Admin bekapcsolta a készülékzárat – csak a párosított készülékről lehet belépni"
+            : "Admin feloldotta a készülékzárat – bármilyen készülékről be lehet lépni",
+          actorEmail: user.email,
+        });
         return NextResponse.json({ success: true, enabled: body.enabled });
       }
       if (action === "device.remove") {
@@ -77,6 +89,7 @@ export async function PATCH(request: NextRequest) {
         const res = await removeDriverDevice(driverId, deviceId);
         if (!res) return NextResponse.json({ error: "A készülék nem található" }, { status: 404 });
         await audit("driver_app.device_removed", res, { deviceId });
+        await logDriverAppAdminEvent({ driverId, driver: res, category: "device", action: "device.removed", label: "Admin eltávolította a párosított készüléket – arról többé nem lehet belépni", actorEmail: user.email });
         return NextResponse.json({ success: true });
       }
       return NextResponse.json({ error: "Ismeretlen művelet" }, { status: 400 });
@@ -94,6 +107,14 @@ export async function PATCH(request: NextRequest) {
       targetType: "driver",
       targetId: driverId,
       details: JSON.stringify({ name: driver.name, email: driver.email }),
+    });
+    await logDriverAppAdminEvent({
+      driverId,
+      driver,
+      category: "auth",
+      action: body.enabled ? "access.enabled" : "access.disabled",
+      label: body.enabled ? "Admin bekapcsolta a Sofőr app hozzáférést" : "Admin kikapcsolta a Sofőr app hozzáférést",
+      actorEmail: user.email,
     });
     return NextResponse.json({ success: true, enabled: body.enabled });
   } catch (err) {

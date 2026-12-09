@@ -1,4 +1,4 @@
-import { requireAuthSession, getDispatcherProfile, type DispatcherUser } from "@/lib/auth";
+import { requireAuthSession, getDispatcherProfile, isVerifiedAdmin, type DispatcherUser } from "@/lib/auth";
 import { listAllBookings, type Booking } from "@/lib/bookings";
 import BookingsListClient from "./BookingsListClient";
 import { redirect } from "next/navigation";
@@ -11,7 +11,7 @@ export default async function BookingsListPage() {
   const user: DispatcherUser = await getDispatcherProfile(session);
   const _userEmail = user.email;
 
-  const bookings = (await listAllBookings()) as Booking[];
+  const bookings = (await listAllBookings(undefined, { includeTest: await isVerifiedAdmin(user) })) as Booking[];
 
   const initialStats = {
     total: bookings.length,

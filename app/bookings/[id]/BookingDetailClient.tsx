@@ -3,6 +3,9 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { useRouter } from "next/navigation";
+import RideGroupPanel, { type RideGroupPanelData, type SameDayGroupOption } from "./RideGroupPanel";
+import RouteLabelEditor from "./RouteLabelEditor";
+import AddressRequestPanel from "./AddressRequestPanel";
 import { motion, AnimatePresence } from "framer-motion";
 import type { Booking, BookingStatus, PaymentMethod } from "@/lib/bookings";
 import { getStatusDisplay } from "@/lib/booking-status";
@@ -129,6 +132,10 @@ function statusMeta(status: BookingStatus) {
 }
 
 function actionBadge(action: string) {
+  if (action.startsWith("booking.address_request"))
+    return "bg-amber-50 text-amber-700 border-amber-200";
+  if (action.startsWith("booking.ride_group"))
+    return "bg-indigo-50 text-indigo-700 border-indigo-200";
   if (action.startsWith("booking.created"))
     return "bg-blue-50 text-blue-700 border-blue-200";
   if (action.startsWith("booking.partner_modified"))
@@ -145,6 +152,8 @@ function actionBadge(action: string) {
 }
 
 function actionLabel(action: string) {
+  if (action.startsWith("booking.address_request")) return "Címbekérés";
+  if (action.startsWith("booking.ride_group")) return "Összeültetés";
   if (action.startsWith("booking.created")) return "Létrehozva";
   if (action.startsWith("booking.partner_modified")) return "Partner módosítása";
   if (action.startsWith("booking.assigned")) return "Hozzárendelve";
@@ -158,6 +167,8 @@ function actionLabel(action: string) {
 }
 
 function actionDotColor(action: string) {
+  if (action.startsWith("booking.address_request")) return "bg-amber-500";
+  if (action.startsWith("booking.ride_group")) return "bg-indigo-500";
   if (action.startsWith("booking.created")) return "bg-blue-500";
   if (action.startsWith("booking.partner_modified")) return "bg-amber-500";
   if (action.startsWith("booking.assigned")) return "bg-violet-500";
@@ -229,6 +240,7 @@ const AUDIT_FIELD_LABELS: Record<string, string> = {
   assignedVehicleId: "Jármű azonosító",
   plannedDriverName: "Kiválasztott sofőr",
   plannedVehicleName: "Kiválasztott jármű",
+  routeLabel: "Útvonal a naptárban",
   status: "Foglalás állapota",
   price: "Ár",
   companyName: "Cégnév",
@@ -767,6 +779,8 @@ export default function BookingDetailClient({
   userEmail: _userEmail,
   userName = "",
   isAdmin = false,
+  rideGroup = null,
+  sameDayRideGroups = [],
 }: {
   booking: Booking;
   drivers: Driver[];
@@ -777,6 +791,10 @@ export default function BookingDetailClient({
   userName?: string;
   /** Csak admin fióknál igaz: ekkor jelenik meg a (tesztelési célú) út törlése gomb. */
   isAdmin?: boolean;
+  /** Összeültetés: a foglalás közös fuvara (ha van). */
+  rideGroup?: RideGroupPanelData | null;
+  /** Összeültetés: az aznapi aktív közös fuvarok (ha a foglalás még önálló). */
+  sameDayRideGroups?: SameDayGroupOption[];
 }) {
   const router = useRouter();
   const [showAdminDelete, setShowAdminDelete] = useState(false);
@@ -822,6 +840,9 @@ export default function BookingDetailClient({
   const [fromDraft, setFromDraft] = useState(initialBooking.fromAddress || "");
   const [fromSaving, setFromSaving] = useState(false);
   const editingFromRef = useRef(false);
+  const [editingFlight, setEditingFlight] = useState(false);
+  const [flightDraft, setFlightDraft] = useState(initialBooking.flightNumber || "");
+  const [flightSaving, setFlightSaving] = useState(false);
   const [editingTravelers, setEditingTravelers] = useState(false);
   const [travelersDraft, setTravelersDraft] = useState(String(initialBooking.travelers ?? 1));
   const [travelersSaving, setTravelersSaving] = useState(false);
@@ -959,6 +980,7 @@ export default function BookingDetailClient({
         if (!pickupDateDirtyRef.current) setPickupDateDraft(bRes.booking.pickupDate || "");
         if (!editingDestRef.current) setDestDraft(bRes.booking.toAddress || "");
         if (!editingFromRef.current) setFromDraft(bRes.booking.fromAddress || "");
+        setFlightDraft((prev) => (editingFlight ? prev : bRes.booking.flightNumber || ""));
         if (!editingLuggageRef.current) setLuggageDraft(String(bRes.booking.luggage ?? 0));
         if (!editingTravelersRef.current) setTravelersDraft(String(bRes.booking.travelers ?? 1));
         if (!editingPhoneRef.current) setPhoneDraft(bRes.booking.travelerPhone || "");
@@ -1404,6 +1426,109 @@ export default function BookingDetailClient({
     }
   }
 
+  async function handleSaveFlightNumber() {
+    // Egységes formátum: nagybetű, szóközök nélkül (pl. "lh 1334" → "LH1334").
+    const next = flightDraft.replace(/\s+/g, "").toUpperCase();
+    if (next.length > 12) {
+      pushToast("error", "Túl hosszú járatszám", "Legfeljebb 12 karakter lehet (pl. LH1334).");
+      return;
+    }
+    if (next === (booking.flightNumber || "")) {
+      setEditingFlight(false);
+      return;
+    }
+    try {
+      setFlightSaving(true);
+      const res = await fetch(`/api/bookings/${bookingId}`, {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ flightNumber: next }),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok || !data?.booking) throw new Error(data?.error || "Hiba");
+      setBooking(data.booking);
+      setFlightDraft(data.booking.flightNumber || "");
+      setEditingFlight(false);
+      pushToast("success", "Járatszám módosítva", data.booking.flightNumber || "Járatszám törölve");
+    } catch (err) {
+      pushToast("error", "Járatszám mentése sikertelen", err instanceof Error ? err.message : undefined);
+    } finally {
+      setFlightSaving(false);
+    }
+  }
+
+  /** Járatszám kijelzés + szerkesztés (ceruza), a cím-mezőkkel egyező stílusban. */
+  function renderFlightNumber() {
+    return (
+      <div className="mt-3">
+        <div className="text-[10px] font-black tracking-wider uppercase text-sky-600 mb-1">
+          Flight number / Járatszám
+        </div>
+        {editingFlight ? (
+          <div className="space-y-2">
+            <input
+              value={flightDraft}
+              onChange={(e) => setFlightDraft(e.target.value)}
+              onKeyDown={(e) => {
+                if (e.key === "Enter") {
+                  e.preventDefault();
+                  void handleSaveFlightNumber();
+                } else if (e.key === "Escape") {
+                  setFlightDraft(booking.flightNumber || "");
+                  setEditingFlight(false);
+                }
+              }}
+              autoFocus
+              placeholder="pl. LH1334"
+              aria-label="Járatszám"
+              className="w-full rounded-xl border border-sky-300 bg-white px-3 py-2 text-[15px] font-black uppercase tracking-wide text-slate-900 focus:border-sky-500 focus:outline-none focus:ring-4 focus:ring-sky-100"
+            />
+            <div className="flex items-center gap-2">
+              <button
+                type="button"
+                onClick={() => void handleSaveFlightNumber()}
+                disabled={flightSaving}
+                className="inline-flex items-center gap-1.5 rounded-xl bg-slate-800 px-3.5 py-2 text-[10px] font-black tracking-[0.14em] uppercase text-white transition hover:bg-slate-900 disabled:opacity-60"
+              >
+                {flightSaving ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Check className="w-3.5 h-3.5" />}
+                Mentés
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setFlightDraft(booking.flightNumber || "");
+                  setEditingFlight(false);
+                }}
+                disabled={flightSaving}
+                className="rounded-xl border border-slate-200 px-3.5 py-2 text-[10px] font-black tracking-[0.14em] uppercase text-slate-500 transition hover:bg-slate-50"
+              >
+                Mégse
+              </button>
+            </div>
+          </div>
+        ) : (
+          <div className="group flex items-start gap-2">
+            <div className={booking.flightNumber ? "font-black text-slate-900 text-[16px]" : "italic text-slate-400 text-[13px] font-semibold"}>
+              {booking.flightNumber || "Nincs megadva"}
+            </div>
+            <button
+              type="button"
+              onClick={() => {
+                setFlightDraft(booking.flightNumber || "");
+                setEditingFlight(true);
+              }}
+              title="Járatszám módosítása"
+              aria-label="Járatszám módosítása"
+              className="shrink-0 inline-flex items-center justify-center w-7 h-7 rounded-lg border border-slate-200 bg-white text-slate-400 hover:text-sky-600 hover:border-sky-300 transition"
+            >
+              <PencilLine className="w-3.5 h-3.5" />
+            </button>
+          </div>
+        )}
+      </div>
+    );
+  }
+
   async function handleSaveDestination() {
     const next = destDraft.trim();
     if (!next) {
@@ -1651,7 +1776,9 @@ export default function BookingDetailClient({
     }
     const ok = window.confirm(
       withDriver
-        ? "Biztosan kiküldöd a fuvart a sofőrnek? (Csak a sofőr kap értesítést, az utas nem.)"
+        ? booking.rideGroupId && booking.rideGroupCode
+          ? `Ez az út a ${booking.rideGroupCode} közös fuvar része. A sofőr EGY összesítő e-mailt kap a fuvar összes nála lévő útjáról (nem utanként külön). Az utas nem kap értesítést. Kiküldöd?`
+          : "Biztosan kiküldöd a fuvart a sofőrnek? (Csak a sofőr kap értesítést, az utas nem.)"
         : "Biztosan véglegesíted a foglalást? (Csak az utas kap értesítést, a sofőr nem.)"
     );
     if (!ok) return;
@@ -1671,7 +1798,11 @@ export default function BookingDetailClient({
       
       setBooking(data.booking);
       setStatusValue(data.booking.status);
-      pushToast("success", withDriver ? "Kiküldve a sofőrnek" : "Sikeres véglegesítés", withDriver ? "A sofőr megkapta a fuvart." : "Az utas megkapta a visszaigazolást.");
+      pushToast(
+        "success",
+        withDriver ? "Kiküldve a sofőrnek" : "Sikeres véglegesítés",
+        withDriver ? data?.groupNotice || "A sofőr megkapta a fuvart." : "Az utas megkapta a visszaigazolást."
+      );
       if (data?.warning) {
         pushToast("info", "E-mail figyelmeztetés", data.warning);
       }
@@ -2150,6 +2281,14 @@ export default function BookingDetailClient({
                   Indulás · Cél
                 </span>
               </div>
+              <RouteLabelEditor
+                booking={booking}
+                onSaved={(b) => {
+                  setBooking(b);
+                  pushToast("success", "Útvonal mentve", b.routeLabel || "Automatikus");
+                }}
+                onError={(msg) => pushToast("error", "Útvonal mentése sikertelen", msg)}
+              />
               <div className="relative space-y-6">
                 <div>
                   <div className="text-[10px] font-black tracking-wider uppercase text-emerald-600 mb-1">
@@ -2216,16 +2355,7 @@ export default function BookingDetailClient({
                       </button>
                     </div>
                   )}
-                  {booking.fromType === "airport" && booking.flightNumber && (
-                    <div className="mt-3">
-                      <div className="text-[10px] font-black tracking-wider uppercase text-sky-600 mb-1">
-                        Flight number / Járatszám
-                      </div>
-                      <div className="font-black text-slate-900 text-[16px]">
-                        {booking.flightNumber}
-                      </div>
-                    </div>
-                  )}
+                  {booking.fromType === "airport" && renderFlightNumber()}
                 </div>
                 <div>
                   <div className="text-[10px] font-black tracking-wider uppercase text-rose-600 mb-1">
@@ -2290,17 +2420,9 @@ export default function BookingDetailClient({
                       </button>
                     </div>
                   )}
-                  {(booking.toType === "airport" || (booking.fromType !== "airport" && booking.flightNumber)) && booking.flightNumber && (
-                    <div className="mt-3">
-                      <div className="text-[10px] font-black tracking-wider uppercase text-sky-600 mb-1">
-                        Flight number / Járatszám
-                      </div>
-                      <div className="font-black text-slate-900 text-[16px]">
-                        {booking.flightNumber}
-                      </div>
-                    </div>
-                  )}
+                  {booking.fromType !== "airport" && (booking.toType === "airport" || !!booking.flightNumber) && renderFlightNumber()}
                 </div>
+                <AddressRequestPanel booking={booking} onUpdated={setBooking} onToast={pushToast} />
               </div>
             </div>
 
@@ -3204,6 +3326,20 @@ export default function BookingDetailClient({
                 </div>
               </div>
             </motion.section>
+
+            <motion.div
+              initial={{ opacity: 0, y: 12 }}
+              animate={{ opacity: 1, y: 0 }}
+              transition={{ duration: 0.45, delay: 0.18 }}
+            >
+              <RideGroupPanel
+                bookingId={String(booking._id)}
+                pickupDate={booking.pickupDate}
+                bookingStatus={booking.status}
+                group={rideGroup}
+                sameDayGroups={sameDayRideGroups}
+              />
+            </motion.div>
 
             <motion.section
               initial={{ opacity: 0, y: 12 }}

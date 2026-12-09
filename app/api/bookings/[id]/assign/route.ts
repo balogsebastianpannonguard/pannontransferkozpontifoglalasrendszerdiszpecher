@@ -4,12 +4,12 @@ import {
   getBookingById,
   assignBooking,
   markBookingTouchedByDispatcher,
-  updateBookingStatus,
   getBookingsCollection,
 } from "@/lib/bookings";
+import { releaseBookingAssignment } from "@/lib/booking-release";
 import { createAuditLog } from "@/lib/audit-logs";
-import { getDriversCollection, updateDriver } from "@/lib/drivers";
-import { getVehicleCollection, updateVehicle } from "@/lib/vehicles";
+import { getDriversCollection } from "@/lib/drivers";
+import { getVehicleCollection } from "@/lib/vehicles";
 import { ObjectId } from "mongodb";
 import { startsWithin, tripsOverlap } from "@/lib/assignment-conflicts";
 
@@ -65,7 +65,11 @@ export async function POST(
         ],
       } as any).limit(500).toArray();
       // Csak az időben átfedő út számít ütközésnek – egy sofőrnek/autónak lehet több (más időpontú) útja is.
-      const conflicts = otherAssignments.filter((other: any) => tripsOverlap(existing, other));
+      // Az azonos közös fuvarba (összeültetés) tartozó utak szándékosan átfedhetnek, ezek nem ütközések.
+      const conflicts = otherAssignments.filter(
+        (other: any) =>
+          !(existing.rideGroupId && other.rideGroupId === existing.rideGroupId) && tripsOverlap(existing, other)
+      );
 
       if (conflicts.length > 0 && !forceOverride) {
         const c: any = conflicts[0];
@@ -117,45 +121,8 @@ export async function POST(
     }
 
     if (shouldRelease) {
-      const previousDriverId = existing.assignedDriverId;
-      const previousVehicleId = existing.assignedVehicleId;
-
-      const assigned = await assignBooking(
-        id,
-        {
-          driverId: "",
-          driverName: "",
-          vehicleId: "",
-          vehicleName: "",
-        },
-        user.email
-      );
-
-      const bookings = await getBookingsCollection();
-      if (previousVehicleId) {
-        const remainingVehicleTrips = await bookings.countDocuments({
-          assignedVehicleId: previousVehicleId,
-          status: "in-progress",
-          _id: { $ne: new ObjectId(id) },
-        } as any);
-        if (remainingVehicleTrips === 0) await updateVehicle(previousVehicleId, { status: "parked" });
-      }
-      if (previousDriverId) {
-        const remainingDriverTrips = await bookings.countDocuments({
-          assignedDriverId: previousDriverId,
-          status: "in-progress",
-          _id: { $ne: new ObjectId(id) },
-        } as any);
-        if (remainingDriverTrips === 0) await updateDriver(previousDriverId, { status: "active" });
-      }
-
       // A visszavonás is diszpécseri beavatkozás, ezért "Módosított" (sárga) lesz, nem "Beérkezett".
-      const updated = await updateBookingStatus(
-        id,
-        "modified",
-        user.email,
-        "Hozzárendelés visszavonva a diszpécser által"
-      );
+      const updated = await releaseBookingAssignment(id, user.email, "Hozzárendelés visszavonva a diszpécser által");
 
       await createAuditLog({
         timestamp: Date.now(),
@@ -167,7 +134,7 @@ export async function POST(
       });
 
       return NextResponse.json({
-        booking: updated || assigned,
+        booking: updated,
         released: true,
       });
     }

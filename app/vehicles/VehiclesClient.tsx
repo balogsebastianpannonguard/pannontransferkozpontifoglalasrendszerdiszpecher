@@ -21,6 +21,7 @@ import {
   ChevronRight,
   Sparkles
 } from "lucide-react";
+import { UpcomingGroupsLink, useUpcomingGroupCounts } from "@/app/ride-groups/UpcomingGroupsLink";
 
 type VehicleStatus = "parked" | "on_route";
 type VehicleCondition = "working" | "debrecen_only" | "not_working";
@@ -91,6 +92,7 @@ export default function VehiclesClient() {
   const [editing, setEditing] = useState<Vehicle | null>(null);
   const [deleteTarget, setDeleteTarget] = useState<Vehicle | null>(null);
   const [toast, setToast] = useState<{ ok: boolean; msg: string } | null>(null);
+  const groupCounts = useUpcomingGroupCounts();
 
   const showToast = (ok: boolean, msg: string) => {
     setToast({ ok, msg });
@@ -263,7 +265,7 @@ export default function VehiclesClient() {
         {loading ? <LoadingState /> : filtered.length === 0 ? <EmptyState onStart={() => setShowAdd(true)} /> : (
           <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-6 sm:gap-8 animate-in fade-in slide-in-from-bottom-8 duration-700">
             {filtered.map((v) => (
-              <VehicleCard key={v._id} vehicle={v} onPatch={patchVehicle} onEdit={() => setEditing(v)} onDelete={() => setDeleteTarget(v)} />
+              <VehicleCard key={v._id} vehicle={v} groupCount={groupCounts.byVehicle[String(v._id || "")] || 0} onPatch={patchVehicle} onEdit={() => setEditing(v)} onDelete={() => setDeleteTarget(v)} />
             ))}
           </div>
         )}
@@ -342,7 +344,7 @@ function FilterTab({ active, onClick, children, dot }: any) {
 }
 
 /* ======= VEHICLE CARD ======= */
-function VehicleCard({ vehicle, onPatch, onEdit, onDelete }: any) {
+function VehicleCard({ vehicle, groupCount = 0, onPatch, onEdit, onDelete }: any) {
   const isParked = vehicle.status === "parked";
   const cond = CONDITION_META[vehicle.condition as VehicleCondition];
   const CondIcon = cond.icon;
@@ -409,6 +411,12 @@ function VehicleCard({ vehicle, onPatch, onEdit, onDelete }: any) {
             <div className="text-sm font-black text-slate-900 truncate">{vehicle.color || "—"}</div>
           </div>
         </div>
+
+        {groupCount > 0 && (
+          <div className="mb-6">
+            <UpcomingGroupsLink count={groupCount} filter="vehicleId" id={String(vehicle._id || "")} />
+          </div>
+        )}
 
         {/* Note */}
         {vehicle.note && (

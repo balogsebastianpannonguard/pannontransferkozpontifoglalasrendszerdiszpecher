@@ -4,6 +4,7 @@ import { getCurrentSession } from "@/lib/auth";
 import { getBookingById, getBookingsCollection, updateBooking } from "@/lib/bookings";
 import { createAuditLog } from "@/lib/audit-logs";
 import { sendEmail } from "@/lib/nodemailer";
+import { driverEmailPartner } from "@/lib/driver-email";
 import {
   buildDriverAssignmentEmail,
   buildTravelerFinalizedEmail,
@@ -11,6 +12,7 @@ import {
 import { buildTrackUrl } from "@/lib/partner-portal-url";
 import { getMongoDb } from "@/lib/mongodb";
 import { isNiBooking, niCopyRecipients } from "@/lib/ni-recipients";
+import { notifyDriverForGroupedBooking, RideGroupError } from "@/lib/ride-groups";
 
 export const dynamic = "force-dynamic";
 
@@ -73,7 +75,27 @@ export async function POST(
         : null;
 
     const emailWarnings: string[] = [];
-    if (withDriver) {
+    // Közös fuvarban lévő útnál a sofőr nem kap utanként külön e-mailt: egy összesítő megy a fuvarról.
+    let groupNotice: string | null = null;
+    if (withDriver && booking.rideGroupId) {
+      try {
+        const res = await notifyDriverForGroupedBooking(id, { email: user.email, name: user.name, role: user.role });
+        if (res) {
+          groupNotice = res.message;
+          if (res.warning) emailWarnings.push(res.warning);
+        }
+      } catch (err) {
+        if (err instanceof RideGroupError) {
+          return NextResponse.json({ error: err.message }, { status: err.status });
+        }
+        throw err;
+      }
+    }
+    // Sofőr appos fuvar (jelenleg: teszt foglalás – a Sofőr appban csak ezek látszanak):
+    // a sofőr az appban kap azonnali, hangos értesítést, e-mailt nem küldünk róla.
+    // Az éles fuvaroknál az e-mail változatlanul megy, amíg azok nem látszanak az appban.
+    const notifyInAppOnly = booking.isTest === true;
+    if (withDriver && !groupNotice && !notifyInAppOnly) {
       if (!assignedDriver?.email) {
         emailWarnings.push("A sofőrhöz nincs e-mail cím beállítva, ezért a sofőri e-mail nem küldhető ki.");
       } else {
@@ -82,6 +104,9 @@ export async function POST(
           driverName: assignedDriver.name || booking.assignedDriverName || "Sofőr",
           travelerName: booking.travelerName,
           travelerPhone: booking.travelerPhone,
+          companyName: booking.companyName,
+          partner: driverEmailPartner(booking),
+          payment: { paymentMethod: booking.paymentMethod, price: booking.price, priceCurrency: booking.priceCurrency, transferType: booking.transferType },
           pickupDate: booking.pickupDate,
           pickupTime,
           fromAddress: booking.fromAddress,
@@ -93,6 +118,15 @@ export async function POST(
           assignedVehicleName: booking.assignedVehicleName,
           comment: booking.comment,
           additionalPassengers: booking.additionalPassengers,
+          extraPickups: booking.extraPickups,
+          rideGroup: booking.rideGroupId && booking.rideGroupCode
+            ? {
+                code: booking.rideGroupCode,
+                kind: booking.rideGroupKind,
+                order: booking.rideGroupOrder,
+                size: booking.rideGroupSize,
+              }
+            : undefined,
         });
         const driverEmailResult = await sendEmail({
           to: assignedDriver.email,
@@ -196,6 +230,7 @@ export async function POST(
       success: true,
       booking: updatedBooking,
       warning: emailWarnings.length > 0 ? emailWarnings.join(" ") : null,
+      groupNotice,
     });
   } catch (error: any) {
     console.error("[Booking Finalize API error]", error);

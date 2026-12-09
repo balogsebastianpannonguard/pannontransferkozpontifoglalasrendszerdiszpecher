@@ -12,6 +12,86 @@ import {
 import Link from "next/link";
 import { redirect } from "next/navigation";
 import { after } from "next/server";
+import { billingBasisOf, getRideGroupView, listRideGroups } from "@/lib/ride-groups";
+import type { RideGroupPanelData, SameDayGroupOption } from "./RideGroupPanel";
+import { getBookingsCollection } from "@/lib/bookings";
+import { ObjectId } from "mongodb";
+
+/** Az "Összeültetés" panel adatai: a foglalás közös fuvara, vagy ha nincs, az aznapi aktív közös fuvarok. */
+async function loadRideGroupPanel(booking: Booking): Promise<{ group: RideGroupPanelData | null; sameDay: SameDayGroupOption[] }> {
+  try {
+    if (booking.rideGroupId) {
+      const view = await getRideGroupView(booking.rideGroupId);
+      if (view && view.group.status === "active") {
+        return {
+          group: {
+            id: String(view.group._id),
+            groupCode: view.group.groupCode,
+            kind: view.group.kind,
+            driverName: view.group.driverName,
+            vehicleName: view.group.vehicleName,
+            driverNotifiedAt: view.group.driverNotifiedAt,
+            warningCount: view.warnings.filter((w) => w.level === "warning").length,
+            sharedPrice: view.group.sharedPrice?.enabled
+              ? {
+                  total: view.group.sharedPrice.total,
+                  currency: view.group.sharedPrice.currency,
+                  mode: view.group.sharedPrice.mode,
+                  share: view.group.sharedPrice.shares.find((s) => s.bookingId === String(booking._id))?.amount ?? null,
+                  outOfSync: !!(view.sharedPriceState?.membersChanged || view.sharedPriceState?.pricesChanged),
+                  perPerson: billingBasisOf(booking) === "per_person",
+                }
+              : null,
+            members: view.group.members.map((m, i) => {
+              const b = view.bookings[i];
+              return b
+                ? {
+                    bookingId: m.bookingId,
+                    bookingCode: m.bookingCode,
+                    travelerName: b.travelerName,
+                    companyName: b.companyName,
+                    pickupTime: b.pickupTime,
+                    travelers: b.travelers,
+                    status: b.status,
+                  }
+                : { bookingId: m.bookingId, bookingCode: m.bookingCode, missing: true };
+            }),
+          },
+          sameDay: [],
+        };
+      }
+    }
+    if (!booking.pickupDate) return { group: null, sameDay: [] };
+    const groups = await listRideGroups({ status: "active", fromDate: booking.pickupDate, toDate: booking.pickupDate, limit: 20 });
+    if (groups.length === 0) return { group: null, sameDay: [] };
+    const ids = groups.flatMap((g) => g.members.map((m) => m.bookingId)).filter((id) => ObjectId.isValid(id));
+    const col = await getBookingsCollection();
+    const docs = await col
+      .find({ _id: { $in: ids.map((id) => new ObjectId(id)) } } as unknown as Parameters<typeof col.find>[0], {
+        projection: { travelerName: 1, pickupTime: 1 },
+      })
+      .toArray();
+    const byId = new Map(docs.map((d) => [d._id.toString(), d]));
+    return {
+      group: null,
+      sameDay: groups.map((g) => {
+        const members = g.members.map((m) => byId.get(m.bookingId)).filter(Boolean);
+        const times = members.map((d) => d!.pickupTime).filter(Boolean).sort();
+        return {
+          id: String(g._id),
+          groupCode: g.groupCode,
+          kind: g.kind,
+          size: g.members.length,
+          firstTime: times[0],
+          names: members.map((d) => d!.travelerName).join(", "),
+        };
+      }),
+    };
+  } catch (err) {
+    console.error("[booking detail] ride group panel load failed", err);
+    return { group: null, sameDay: [] };
+  }
+}
 
 export const dynamic = "force-dynamic";
 
@@ -45,7 +125,8 @@ export default async function BookingDetailPage({
     isVerifiedAdmin(user),
   ]);
 
-  if (!booking) {
+  // Teszt foglalást csak admin nyithat meg; másnak "nem található".
+  if (!booking || (booking.isTest && !isAdmin)) {
     return (
       <div className="min-h-screen bg-gradient-to-br from-slate-50 via-blue-50/30 to-indigo-50/40 flex items-center justify-center px-4">
         <div className="fixed inset-0 pointer-events-none overflow-hidden">
@@ -91,6 +172,7 @@ export default async function BookingDetailPage({
   // pedig azonnal a saját megtekintésünkkel együtt számolt listát adjuk át.
   after(() => markBookingViewed(id, { email: user.email, name: user.name }).catch(() => {}));
   const viewedBooking = withCurrentViewer(booking, user);
+  const rideGroupPanel = await loadRideGroupPanel(booking);
 
   return (
     <BookingDetailClient
@@ -101,6 +183,8 @@ export default async function BookingDetailPage({
       userEmail={userEmail}
       userName={user.name || ""}
       isAdmin={isAdmin}
+      rideGroup={rideGroupPanel.group}
+      sameDayRideGroups={rideGroupPanel.sameDay}
     />
   );
 }

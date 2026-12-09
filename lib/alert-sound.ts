@@ -40,25 +40,26 @@ export function isAlertAudioReady(): boolean {
 }
 
 function beep(c: AudioContext, out: GainNode, freq: number, start: number, length: number) {
-  // Négyszög + háromszög hullám keveréke: jól hallható, "csengő" hang.
-  for (const [type, level] of [["square", 0.32], ["triangle", 0.75]] as const) {
+  // Harang/csengettyű jellegű hang: tiszta alaphang + lágy felhangok, gyors kezdés, hosszú, szépen lecsengő farok.
+  const partials: Array<[number, number]> = [[1, 0.9], [2, 0.3], [3, 0.12], [4.2, 0.05]];
+  for (const [mult, level] of partials) {
     const osc = c.createOscillator();
     const gain = c.createGain();
-    osc.type = type;
-    osc.frequency.setValueAtTime(freq, start);
+    osc.type = "sine";
+    osc.frequency.setValueAtTime(freq * mult, start);
+    const dur = length / Math.sqrt(mult);
     gain.gain.setValueAtTime(0.0001, start);
-    gain.gain.exponentialRampToValueAtTime(level, start + 0.012);
-    gain.gain.setValueAtTime(level, start + length - 0.04);
-    gain.gain.exponentialRampToValueAtTime(0.0001, start + length);
+    gain.gain.exponentialRampToValueAtTime(level, start + 0.008);
+    gain.gain.exponentialRampToValueAtTime(0.0001, start + dur);
     osc.connect(gain);
     gain.connect(out);
     osc.start(start);
-    osc.stop(start + length + 0.02);
+    osc.stop(start + dur + 0.02);
   }
 }
 
 /**
- * Hangos, kb. 3 másodperces riasztó dallam (háromszor ismételt "di-dam-di-dam").
+ * Hangos, kellemes, de jól hallható csengő (egyszer lejátszva).
  * Visszaadja, hogy sikerült-e lejátszani (zárolt hangnál false).
  */
 export async function playAlertSound(single = false): Promise<boolean> {
@@ -69,22 +70,18 @@ export async function playAlertSound(single = false): Promise<boolean> {
     await Promise.race([c.resume().catch(() => {}), new Promise((r) => setTimeout(r, 400))]);
     if (!isAlertAudioReady()) return false;
   }
+  const t = c.currentTime + 0.03;
   if (single) {
-    // Egyetlen rövid csippanás.
-    beep(c, master, 1318.5, c.currentTime + 0.03, 0.22);
+    beep(c, master, 1318.5, t, 0.9);
     return true;
   }
-  const notes = [1318.5, 987.8, 1318.5, 987.8];
-  const noteLength = 0.2;
-  const gap = 0.045;
-  const pause = 0.32;
-  let t = c.currentTime + 0.03;
-  for (let round = 0; round < 3; round += 1) {
-    for (const freq of notes) {
-      beep(c, master, freq, t, noteLength);
-      t += noteLength + gap;
-    }
-    t += pause;
-  }
+  // Emelkedő, kellemes háromhangú csengő (E5 – G#5 – B5, majd magas E6 záróhang).
+  const notes: Array<[number, number, number]> = [
+    [659.25, 0, 1.1],
+    [830.6, 0.16, 1.1],
+    [987.77, 0.32, 1.2],
+    [1318.5, 0.52, 1.8],
+  ];
+  for (const [freq, offset, len] of notes) beep(c, master, freq, t + offset, len);
   return true;
 }

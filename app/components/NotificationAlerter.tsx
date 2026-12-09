@@ -34,7 +34,7 @@ const KEY_SOUND = "dispatcher-alert-sound";
 const KEY_ACTIVE = "dispatcher-alert-active";
 const HIDDEN_PATHS = ["/login", "/setup-password"];
 // Ezek azonnali teendőt jelentenek: amíg senki nem nyúl a géphez, percenként újra megszólalnak.
-const URGENT_TYPES = new Set(["new_booking", "booking_modified", "booking_cancelled"]);
+const URGENT_TYPES = new Set(["new_booking", "booking_modified", "booking_cancelled", "address_unanswered"]);
 
 function readMap(key: string): Record<string, number> {
   try {
@@ -99,6 +99,10 @@ function eventVisual(type: string) {
       return { icon: XCircle, tone: "from-rose-500 to-red-600", ring: "border-rose-200" };
     case "driver_acknowledged":
       return { icon: CheckCircle2, tone: "from-emerald-500 to-teal-600", ring: "border-emerald-200" };
+    case "address_provided":
+      return { icon: CheckCircle2, tone: "from-emerald-500 to-teal-600", ring: "border-emerald-200" };
+    case "address_unanswered":
+      return { icon: XCircle, tone: "from-rose-500 to-red-600", ring: "border-rose-200" };
     default:
       return { icon: Bell, tone: "from-slate-600 to-slate-800", ring: "border-slate-200" };
   }
@@ -205,7 +209,6 @@ export default function NotificationAlerter() {
   }, [stopRinging]);
 
   const announce = useCallback(async (events: AlertEvent[]) => {
-    const urgent = events.some((e) => URGENT_TYPES.has(e.type));
 
     // Hang: csak olyan lap szól, ahol a hang fel van oldva — a zárolt lap kicsit vár, hogy egy másik nyerhessen.
     if (soundOnRef.current) {
@@ -213,12 +216,8 @@ export default function NotificationAlerter() {
       if (isAlertAudioReady() && events.some((e) => tryClaim(`sound:${e.id}`))) {
         const played = await playAlertSound(singleBeepRef.current);
         // Egyetlen csippanásnál nincs "csengetés" állapot és nincs ismétlés.
-        if (played && !singleBeepRef.current) {
-          ringingRef.current = true;
-          urgentRef.current = urgentRef.current || urgent;
-          reringCount.current = 0;
-          setRinging(true);
-        }
+        // Csak egyszer szólal meg, nincs ismétlés.
+        void played;
       }
     }
 
@@ -484,8 +483,7 @@ export default function NotificationAlerter() {
               </button>
             </div>
             <p className="text-[11.5px] leading-snug font-medium text-slate-500">
-              Új foglalásnál, partneri módosításnál és lemondásnál hangos jelzés szól, és percenként megismétlődik
-              (legfeljebb 5-ször), amíg valaki nem nyúl a géphez.
+              Új foglalásnál, partneri módosításnál és lemondásnál egyszer hangos jelzés szól.
             </p>
             <div className="flex items-center justify-between gap-3">
               <span className="text-[12px] font-bold text-slate-700">Hangjelzés</span>

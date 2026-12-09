@@ -23,6 +23,8 @@ export interface SearchableBooking {
   comment?: string;
   additionalPassengers?: Array<{ name: string; email?: string; phone?: string; pickupAddress?: string }>;
   status: BookingStatus;
+  /** Összeültetés: a közös fuvar kódja (pl. KF-261129-AB12), ha a foglalás egy csoport tagja. */
+  rideGroupCode?: string;
 }
 
 interface SearchableDriver {
@@ -198,6 +200,7 @@ export default function GlobalSearch({
     for (const b of bookings) {
       const score = scoreFields(terms, [
         { text: b.bookingCode, weight: 10 },
+        { text: b.rideGroupCode || "", weight: 8 },
         { text: b.travelerName || "", weight: 9 },
         { text: b.companyName || "", weight: 7 },
         { text: b.flightNumber || "", weight: 7 },

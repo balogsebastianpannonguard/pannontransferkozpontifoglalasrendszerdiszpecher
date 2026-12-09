@@ -1,7 +1,7 @@
 import { sendBookingReceivedEmail } from "@/lib/booking-received";
 import { isNiBooking } from "@/lib/ni-recipients";
 import { NextRequest, NextResponse } from "next/server";
-import { getCurrentSession } from "@/lib/auth";
+import { getCurrentSession, isVerifiedAdmin } from "@/lib/auth";
 import {
   listAllBookings,
   createBooking,
@@ -31,7 +31,7 @@ export async function GET(request: NextRequest) {
     if (toDate) filter.toDate = toDate;
     if (priceApprovalStatus) filter.priceApprovalStatus = priceApprovalStatus;
 
-    const bookings = await listAllBookings(filter);
+    const bookings = await listAllBookings(filter, { includeTest: await isVerifiedAdmin(user) });
     const { pendingCount, totalCount } = await countBookingsByStatus();
 
     return NextResponse.json({

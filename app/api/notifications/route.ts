@@ -1,4 +1,5 @@
-import { NextResponse } from "next/server";
+import { NextResponse, after } from "next/server";
+import { triggerAddressReminderRun } from "@/lib/address-request";
 import { getCurrentSession, isAlwaysLoggedIn } from "@/lib/auth";
 import { getBookingsCollection } from "@/lib/bookings";
 import { getMongoDb } from "@/lib/mongodb";
@@ -74,6 +75,9 @@ export async function GET(request: Request) {
     return NextResponse.json({ error: "Nincs jogosultságod" }, { status: 401 });
   }
 
+  // Az esedékes címbekérő emlékeztetők kiküldése a válasz után (nem lassítja a lekérdezést; percenként legfeljebb egyszer).
+  after(() => triggerAddressReminderRun());
+
   try {
     const col = await getBookingsCollection();
     const { searchParams } = new URL(request.url);
@@ -84,8 +88,8 @@ export async function GET(request: Request) {
     const includeHistory = searchParams.get("history") === "1";
 
     const [pendingBookingCount, recentDocs] = await Promise.all([
-      col.countDocuments({ status: "pending" }),
-      col.find({}, { projection: { auditTrail: 0 } }).sort({ createdAt: -1 }).limit(5).toArray(),
+      col.countDocuments({ status: "pending", isTest: { $ne: true } }),
+      col.find({ isTest: { $ne: true } }, { projection: { auditTrail: 0 } }).sort({ createdAt: -1 }).limit(5).toArray(),
     ]);
 
     const recentBookings = recentDocs.map((doc: any) => ({
@@ -105,8 +109,9 @@ export async function GET(request: Request) {
 
     const eventDocsPromise = col
       .find(includeHistory
-        ? { auditTrail: { $exists: true, $ne: [] } }
+        ? { auditTrail: { $exists: true, $ne: [] }, isTest: { $ne: true } }
         : {
+            isTest: { $ne: true },
             updatedAt: { $gt: since },
             auditTrail: {
               $elemMatch: { timestamp: { $gt: since } },
@@ -166,6 +171,24 @@ export async function GET(request: Request) {
                     title: "A partner módosította a foglalást",
                     message: details.message || "A partner módosította a foglalás adatait.",
                   }
+                : action === "address_provided"
+                  ? {
+                      type: "address_provided",
+                      title: "Az utas megadta a pontos címet",
+                      message: details.message || "Az utas megadta a pontos címet.",
+                    }
+                : action === "address_unanswered"
+                  ? {
+                      type: "address_unanswered",
+                      title: "Nem jött válasz a címbekérésre – hívd fel az utast",
+                      message: details.message || "Az utas nem adta meg a pontos címet.",
+                    }
+                : action === "address_request_resolved"
+                  ? {
+                      type: "address_provided",
+                      title: "A pontos cím megérkezett",
+                      message: details.message || "A címbekérés lezárult.",
+                    }
                 : action === "driver_acknowledged"
                   ? {
                       type: "driver_acknowledged",
@@ -201,6 +224,8 @@ export async function GET(request: Request) {
               fromAddress: doc.fromAddress,
               toAddress: doc.toAddress,
               actor: entry.actor,
+              rideGroupId: doc.rideGroupId || undefined,
+              rideGroupCode: doc.rideGroupCode || undefined,
               timestamp: entry.timestamp,
               updatedAt: entry.timestamp,
               action,

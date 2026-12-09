@@ -1,3 +1,4 @@
+import { dissolveAllRideGroups } from "@/lib/ride-groups";
 import { NextRequest, NextResponse } from "next/server";
 import { getCurrentSession } from "@/lib/auth";
 import { getCollection } from "@/lib/db";
@@ -34,6 +35,10 @@ export async function DELETE(request: NextRequest) {
     const dispatcherBookings = await getCollection("bookings");
     const dispatcherCount = await dispatcherBookings.countDocuments({});
     await dispatcherBookings.deleteMany({});
+    // A közös fuvarok (összeültetés) is megszűnnek, hiszen nincs mit összefogniuk.
+    await dissolveAllRideGroups({ email: user.email, name: user.name }).catch((err) =>
+      console.error("[delete-all] ride groups dissolve failed", err)
+    );
 
     // 2. Partnercégek portál db-jéből is törlés (pannontransferfoglalasikozpont db)
     // Ugyanazon MongoDB cluster, de potenciálisan másik DB name

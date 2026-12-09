@@ -3,9 +3,9 @@ import { getCurrentSession } from "@/lib/auth";
 import { getBookingById, getBookingsCollection, markBookingTouchedByDispatcher } from "@/lib/bookings";
 import { createAuditLog } from "@/lib/audit-logs";
 import { sendEmail } from "@/lib/nodemailer";
-import { getStaffCollection } from "@/lib/staff-auth";
 import { ObjectId } from "mongodb";
-import { formatPrice, normalizeCurrency } from "@/lib/currency";
+import { formatPrice } from "@/lib/currency";
+import { requestPriceApproval } from "@/lib/booking-price";
 
 export const dynamic = "force-dynamic";
 
@@ -35,124 +35,11 @@ export async function POST(
     if (!body.requestedPrice || isNaN(body.requestedPrice)) {
       return NextResponse.json({ error: "Érvénytelen ár" }, { status: 400 });
     }
-    const requestedCurrency = normalizeCurrency(body.currency ?? booking.priceCurrency);
-
-    const now = Date.now();
-
-    const col = await getBookingsCollection();
-    const oid = new ObjectId(id);
-
-    await col.updateOne(
-      { _id: oid } as any,
-      {
-        $set: {
-          priceApprovalStatus: "pending_approval",
-          priceApprovalRequest: {
-            requestedPrice: body.requestedPrice,
-            requestedBy: user.email,
-            requestedAt: now,
-            originalPrice: booking.price,
-            currency: requestedCurrency,
-            reason: body.reason || undefined,
-          },
-          priceApprovalResponse: null,
-          updatedAt: now,
-        },
-        $push: {
-          auditTrail: {
-            timestamp: now,
-            action: "price.approval_requested",
-            actor: user.email,
-            details: `Jóváhagyás kérve: ${formatPrice(body.requestedPrice, requestedCurrency)}${body.reason ? ` - Indok: ${body.reason}` : ""}`,
-          },
-        },
-      }
+    const updated = await requestPriceApproval(
+      booking,
+      { requestedPrice: body.requestedPrice, currency: body.currency, reason: body.reason },
+      { email: user.email, name: user.name }
     );
-
-    // Az ár beírása (jóváhagyásra küldve is) diszpécseri módosítás → "Módosított" (sárga).
-    await markBookingTouchedByDispatcher(id);
-
-    await createAuditLog({
-      timestamp: now,
-      action: "booking.modified",
-      actor: user.email,
-      targetType: "booking",
-      targetId: id,
-      details: {
-        action: "price_approval_requested",
-        requestedPrice: body.requestedPrice,
-        reason: body.reason,
-      },
-    });
-
-    // Admin felhasználók értesítése emailben
-    try {
-      const staffCol = await getStaffCollection();
-      const admins = await staffCol.find({ role: "admin", isActivated: true }).toArray();
-
-      const baseUrl = process.env.NEXT_PUBLIC_BASE_URL || process.env.BASE_URL || "http://localhost:3000";
-      const bookingUrl = `${baseUrl}/bookings/${id}`;
-
-      for (const admin of admins) {
-        await sendEmail({
-          to: admin.email,
-          subject: `[Pannon Transfer] Ár jóváhagyás szükséges - #${booking.bookingCode}`,
-          html: `
-            <div style="font-family: Arial, sans-serif; max-width: 600px; margin: 0 auto;">
-              <h2 style="color: #1e293b;">Ár jóváhagyás szükséges</h2>
-              <p>Kedves Admin,</p>
-              <p>A <strong>${user.name || user.email}</strong> diszpécher ár-jóváhagyást kért az alábbi foglaláshoz:</p>
-              <table style="width: 100%; border-collapse: collapse; margin: 16px 0;">
-                <tr style="background: #f8fafc;">
-                  <td style="padding: 8px 12px; border: 1px solid #e2e8f0; font-weight: bold;">Foglalás kód</td>
-                  <td style="padding: 8px 12px; border: 1px solid #e2e8f0;">${booking.bookingCode}</td>
-                </tr>
-                <tr>
-                  <td style="padding: 8px 12px; border: 1px solid #e2e8f0; font-weight: bold;">Utas neve</td>
-                  <td style="padding: 8px 12px; border: 1px solid #e2e8f0;">${booking.travelerName}</td>
-                </tr>
-                <tr style="background: #f8fafc;">
-                  <td style="padding: 8px 12px; border: 1px solid #e2e8f0; font-weight: bold;">Útvonal</td>
-                  <td style="padding: 8px 12px; border: 1px solid #e2e8f0;">${booking.fromAddress} → ${booking.toAddress}</td>
-                </tr>
-                <tr>
-                  <td style="padding: 8px 12px; border: 1px solid #e2e8f0; font-weight: bold;">Indulás</td>
-                  <td style="padding: 8px 12px; border: 1px solid #e2e8f0;">${booking.pickupDate} ${booking.pickupTime}</td>
-                </tr>
-                <tr style="background: #f8fafc;">
-                  <td style="padding: 8px 12px; border: 1px solid #e2e8f0; font-weight: bold;">Jelenlegi ár</td>
-                  <td style="padding: 8px 12px; border: 1px solid #e2e8f0;">${booking.price ? formatPrice(booking.price, booking.priceCurrency) : "Nincs beállítva"}</td>
-                </tr>
-                <tr>
-                  <td style="padding: 8px 12px; border: 1px solid #e2e8f0; font-weight: bold; color: #0ea5e9;">Kért ár</td>
-                  <td style="padding: 8px 12px; border: 1px solid #e2e8f0; color: #0ea5e9; font-weight: bold;">${formatPrice(body.requestedPrice, requestedCurrency)}</td>
-                </tr>
-                ${body.reason ? `
-                <tr style="background: #f8fafc;">
-                  <td style="padding: 8px 12px; border: 1px solid #e2e8f0; font-weight: bold;">Indok</td>
-                  <td style="padding: 8px 12px; border: 1px solid #e2e8f0;">${body.reason}</td>
-                </tr>
-                ` : ""}
-                <tr>
-                  <td style="padding: 8px 12px; border: 1px solid #e2e8f0; font-weight: bold;">Diszpécher</td>
-                  <td style="padding: 8px 12px; border: 1px solid #e2e8f0;">${user.name || user.email} (${user.email})</td>
-                </tr>
-              </table>
-              <p>
-                <a href="${bookingUrl}" style="display: inline-block; padding: 10px 20px; background: #1e293b; color: white; text-decoration: none; border-radius: 8px; font-weight: bold;">
-                  Foglalás megtekintése és döntés
-                </a>
-              </p>
-              <p style="color: #64748b; font-size: 14px;">Ezt az emailt automatikusan küldte a Pannon Transfer Diszpécser Rendszer.</p>
-            </div>
-          `,
-        });
-      }
-    } catch (emailErr) {
-      console.error("[price-approval POST] Email küldés sikertelen:", emailErr);
-    }
-
-    const updated = await getBookingById(id);
     return NextResponse.json({ booking: updated });
   } catch (err) {
     console.error("[price-approval POST error]", err);

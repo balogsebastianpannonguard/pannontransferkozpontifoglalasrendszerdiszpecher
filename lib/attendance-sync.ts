@@ -46,6 +46,15 @@ function getAttendanceClient(): Promise<MongoClient> | null {
   return globalForAttendance.__attendanceClientPromise;
 }
 
+/** A Jelenléti ív adatbázisa (csak olvasásra), vagy null, ha nincs beállítva. */
+export async function getAttendanceDb() {
+  const clientPromise = getAttendanceClient();
+  if (!clientPromise) return null;
+  const client = await clientPromise;
+  const dbName = process.env.JELENLETI_MONGODB_DB;
+  return dbName ? client.db(dbName) : client.db();
+}
+
 interface AttendanceUser {
   _id: { toString(): string };
   name?: string;

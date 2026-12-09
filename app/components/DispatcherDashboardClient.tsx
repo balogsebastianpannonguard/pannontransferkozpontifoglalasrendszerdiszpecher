@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useMemo, useState, useRef } from "react";
+import { useEffect, useMemo, useState, useRef, useSyncExternalStore } from "react";
 import { createPortal } from "react-dom";
 import { useRouter } from "next/navigation";
 import { motion } from "framer-motion";
@@ -40,7 +40,11 @@ import {
   CalendarPlus,
   ImagePlus,
   XCircle,
+  Link2,
+  Smartphone,
 } from "lucide-react";
+import Link from "next/link";
+import type { RideGroupKind } from "@/lib/ride-groups-shared";
 
 import { ClientsView } from "./ClientsView";
 import GlobalSearch, { type SearchPage } from "./GlobalSearch";
@@ -50,6 +54,8 @@ import type { PartnerMeta } from "@/lib/partner-meta";
 import { getPartnerColorClasses, resolvePartnerMeta } from "@/lib/partner-meta";
 import { formatPrice, type Currency } from "@/lib/currency";
 import { getStatusDisplay, type BookingStatus } from "@/lib/booking-status";
+import { displayRouteLabel } from "@/lib/route-label";
+import { incompleteAddressFields } from "@/lib/address-check";
 
 interface DispatcherDashboardUser {
   email: string;
@@ -76,7 +82,9 @@ type NavItemId =
   | "reports"
   | "settings"
   | "documentation"
-  | "advance-bookings";
+  | "advance-bookings"
+  | "ride-groups"
+  | "driver-app";
 
 const DASHBOARD_VIEWS: NavItemId[] = [
   "dashboard",
@@ -125,6 +133,10 @@ interface DemoBooking {
   driver?: string;
   assignedVehicle?: string;
   route: string;
+  /** Rövid útvonal a csempén (pl. "Db-Bp") – kézi vagy automatikus. */
+  routeLabel?: string;
+  /** Házszám nélküli cím (még nincs pontosítva) – kis jelzés a csempén. */
+  addressIssue?: boolean;
   vehicle: string;
   pax: number;
   status: BookingStatus;
@@ -138,10 +150,67 @@ interface DemoBooking {
   price?: number;
   priceCurrency?: Currency;
   createdAt?: number;
+  /** Összeültetés (közös fuvar) */
+  rideGroupId?: string;
+  rideGroupCode?: string;
+  rideGroupKind?: RideGroupKind;
+  rideGroupOrder?: number;
+  rideGroupSize?: number;
+  /** Teszt foglalás (bookings.isTest) – csak admin kapja meg, zölden villog. */
+  isTest?: boolean;
+}
+
+/**
+ * Tömör "Kiválasztott nap" lista: egy sorban csak idő, cég, útvonal, autó, sofőr
+ * (ár, utas, értesítés-állapot, teljes cím, létszám és gombok nélkül; a sorra kattintva nyílik a foglalás).
+ * Felhasználónként kérhető – most: András (diszpécser).
+ */
+const COMPACT_DAY_LIST_EMAILS = new Set(["andras6508@gmail.com"]);
+
+/**
+ * Összecsukható oldalsáv (hamburger menü). Mindenki maga dönti el, kinyitva vagy
+ * ikonsávként használja; a választás böngészőnként megmarad (localStorage).
+ */
+const SIDEBAR_COLLAPSED_KEY = "dispatcher-sidebar-collapsed";
+const SIDEBAR_CHANGE_EVENT = "dispatcher-sidebar-change";
+function readSidebarCollapsed(): boolean {
+  try {
+    return window.localStorage.getItem(SIDEBAR_COLLAPSED_KEY) === "1";
+  } catch {
+    return false;
+  }
+}
+function writeSidebarCollapsed(collapsed: boolean) {
+  try {
+    window.localStorage.setItem(SIDEBAR_COLLAPSED_KEY, collapsed ? "1" : "0");
+  } catch {
+    /* privát mód: csak erre a munkamenetre */
+  }
+  window.dispatchEvent(new Event(SIDEBAR_CHANGE_EVENT));
+}
+function subscribeSidebarCollapsed(onChange: () => void) {
+  window.addEventListener(SIDEBAR_CHANGE_EVENT, onChange);
+  window.addEventListener("storage", onChange);
+  return () => {
+    window.removeEventListener(SIDEBAR_CHANGE_EVENT, onChange);
+    window.removeEventListener("storage", onChange);
+  };
+}
+/** Kinyitja az oldalsávot és a keresőbe teszi a kurzort (a szélesedés után). */
+function openSidebarSearch() {
+  writeSidebarCollapsed(false);
+  window.setTimeout(() => {
+    document.querySelector<HTMLInputElement>('[data-sidebar-search="true"] input')?.focus();
+  }, 320);
 }
 
 interface RealBooking {
   _id: string;
+  isTest?: boolean;
+  fromType?: string;
+  toType?: string;
+  addressOk?: { from?: string; to?: string };
+  addressRequest?: { status?: string };
   bookingCode: string;
   travelerName: string;
   travelerEmail: string;
@@ -161,6 +230,7 @@ interface RealBooking {
   category: BookingCategory;
   assignedDriverName?: string;
   assignedVehicleName?: string;
+  routeLabel?: string;
   price?: number;
   priceCurrency?: Currency;
   comment?: string;
@@ -168,6 +238,11 @@ interface RealBooking {
   createdBy?: string;
   createdByName?: string;
   advanceEntry?: boolean;
+  rideGroupId?: string;
+  rideGroupCode?: string;
+  rideGroupKind?: RideGroupKind;
+  rideGroupOrder?: number;
+  rideGroupSize?: number;
 }
 
 interface RecentBookingNotif {
@@ -229,6 +304,9 @@ interface NotificationEvent {
   timestamp: number;
   action: string;
   changes?: PartnerModificationChange[];
+  /** Ha a foglalás egy közös fuvar (összeültetés) része. */
+  rideGroupId?: string;
+  rideGroupCode?: string;
 }
 
 interface NotificationToast {
@@ -284,7 +362,8 @@ function isUnconfiguredCompany(b: { partnerMeta?: PartnerMeta | null; companyNam
  * partnert. A kategória/partner szín és címke (categoryGradient/tileLabel)
  * máshol (pl. a foglalás-részletezőn) változatlanul megmarad.
  */
-function tileGradient(b: { status: BookingStatus }) {
+function tileGradient(b: { status: BookingStatus; isTest?: boolean }) {
+  if (b.isTest) return "from-emerald-400 via-green-500 to-emerald-500 test-booking-glow";
   const d = getStatusDisplay(b.status);
   return `${d.gradient} ${d.shadow}`;
 }
@@ -295,36 +374,62 @@ function tileLabel(b: { category: BookingCategory; partnerMeta?: PartnerMeta | n
 }
 
 
-/** Naptár csempe tartalma: óra + cég, utas neve, és mindig látható sofőr + autó. */
+/**
+ * Naptár csempe tartalma: óra + rövid útvonal (pl. "Db-Bp"), alatta a cég TELJES neve
+ * (nem vágjuk le, szükség esetén több sorba tördelődik), majd mindig látható sofőr + autó.
+ */
 function CalendarTileBody({ b }: { b: DemoBooking }) {
   const company = (b.companyName || "").trim();
   return (
     <>
       <div className="flex items-center justify-between gap-1.5">
         <div className="flex min-w-0 items-center gap-1.5">
-          <span className="font-mono font-black tabular-nums tracking-tight opacity-95">{b.time}</span>
-          {company && (
-            <span className="truncate rounded bg-white/20 px-1 text-[8px] font-extrabold uppercase leading-[13px] tracking-wide">
-              {company}
+          <span className="font-mono text-[13px] font-black tabular-nums tracking-tight opacity-95">{b.time}</span>
+          {b.routeLabel && (
+            <span
+              className="min-w-0 truncate rounded bg-white px-1.5 py-[1px] text-[11px] font-black leading-[16px] text-slate-800 shadow-sm"
+              title={`Útvonal: ${b.route}`}
+            >
+              {b.routeLabel}
+            </span>
+          )}
+          {b.addressIssue && (
+            <span
+              className="shrink-0 rounded bg-amber-300 px-1 py-[1px] text-[9.5px] font-black leading-[14px] text-amber-950 shadow-sm"
+              title="Hiányos cím: hiányzik a házszám"
+            >
+              CÍM?
             </span>
           )}
         </div>
-        {b.advance && b.addedBy ? (
+        {b.rideGroupId ? (
+          <span
+            className="inline-flex shrink-0 items-center gap-0.5 rounded bg-white px-1 py-[1px] text-[9.5px] font-black leading-[14px] text-indigo-700 shadow-sm"
+            title={`${b.rideGroupKind === "chain" ? "Összekötött utak" : "Közös autó"} · ${b.rideGroupCode || ""}`}
+          >
+            <Link2 className="h-2.5 w-2.5" />
+            {b.rideGroupOrder && b.rideGroupSize ? `${b.rideGroupOrder}/${b.rideGroupSize}` : ""}
+          </span>
+        ) : b.advance && b.addedBy ? (
           <span className="shrink-0 rounded bg-white/25 px-1 text-[8px] font-black leading-[12px] tracking-wide">{actorInitials(b.addedBy)}</span>
         ) : (
           <span className={`h-1.5 w-1.5 shrink-0 rounded-full ${b.status === "in-progress" ? "animate-pulse" : ""} bg-white/90`} />
         )}
       </div>
-      <div className="truncate font-bold">{b.travelerLabel}</div>
-      <div className="-ml-2 -mr-1.5 -mb-1 mt-1 flex items-center gap-2 rounded-b-lg bg-black/20 px-2 py-[3px] text-[9px] font-semibold leading-tight">
+      {company && (
+        <div className="mt-1 break-words text-[11px] font-extrabold uppercase leading-[14px] tracking-wide" title={company}>
+          {company}
+        </div>
+      )}
+      <div className="-ml-2.5 -mr-2 -mb-1 mt-1.5 flex items-center gap-2 rounded-b-lg bg-black/20 px-2.5 py-1 text-[11px] font-semibold leading-tight">
         {b.driver || b.assignedVehicle ? (
           <>
             <span className="flex min-w-0 items-center gap-1" title="Sofőr">
-              <UserCircle2 className="h-2.5 w-2.5 shrink-0 opacity-80" />
+              <UserCircle2 className="h-3 w-3 shrink-0 opacity-80" />
               <span className="truncate">{b.driver || "–"}</span>
             </span>
             <span className="flex min-w-0 items-center gap-1" title="Autó">
-              <CarFront className="h-2.5 w-2.5 shrink-0 opacity-80" />
+              <CarFront className="h-3 w-3 shrink-0 opacity-80" />
               <span className="truncate">{b.assignedVehicle || "–"}</span>
             </span>
           </>
@@ -426,6 +531,27 @@ function AddedByChip({ b }: { b: { advance?: boolean; addedBy?: string } }) {
       <UserCircle2 className="h-2.5 w-2.5" /> Felvette: {prettyActor(b.addedBy)}
     </span>
   );
+}
+
+/** Összeültetés jelölés a listákban: kattintásra a közös fuvar oldalára visz. */
+function RideGroupChip({ b }: { b: Pick<DemoBooking, "rideGroupId" | "rideGroupCode" | "rideGroupKind" | "rideGroupOrder" | "rideGroupSize"> }) {
+  if (!b.rideGroupId) return null;
+  return (
+    <Link
+      href={`/ride-groups/${b.rideGroupId}`}
+      onClick={(e) => e.stopPropagation()}
+      title={`Közös fuvar megnyitása (${b.rideGroupCode || ""})`}
+      className="inline-flex items-center gap-1 rounded-md border border-indigo-200 bg-indigo-50 px-1.5 py-0.5 text-[9px] font-black uppercase tracking-wider text-indigo-700 hover:bg-indigo-100"
+    >
+      <Link2 className="h-3 w-3" />
+      {b.rideGroupKind === "chain" ? "Összekötve" : "Közös autó"}
+      {b.rideGroupOrder && b.rideGroupSize ? ` ${b.rideGroupOrder}/${b.rideGroupSize}` : ""}
+    </Link>
+  );
+}
+
+function dateKeyOf(year: number, month: number, day: number) {
+  return `${year}-${String(month + 1).padStart(2, "0")}-${String(day).padStart(2, "0")}`;
 }
 
 function todayString() {
@@ -716,6 +842,34 @@ export default function DispatcherDashboardClient({
 }) {
   const router = useRouter();
   const [user, setUser] = useState(initialUser);
+  const compactDay = COMPACT_DAY_LIST_EMAILS.has((user.email || "").trim().toLowerCase());
+  const sidebarCollapsed = useSyncExternalStore(subscribeSidebarCollapsed, readSidebarCollapsed, () => false);
+  const [railTip, setRailTip] = useState<{ label: string; subtitle?: string; top: number; left: number } | null>(null);
+  function toggleSidebar() {
+    setRailTip(null);
+    writeSidebarCollapsed(!sidebarCollapsed);
+  }
+  function showRailTip(e: React.MouseEvent<HTMLElement> | React.FocusEvent<HTMLElement>, label: string, subtitle?: string) {
+    if (!sidebarCollapsed) return;
+    const r = e.currentTarget.getBoundingClientRect();
+    setRailTip({ label, subtitle, top: r.top + r.height / 2, left: r.right + 12 });
+  }
+  // ⌘B / Ctrl+B: oldalsáv ki/be; "/" összecsukott állapotban kinyitja és a keresőre ugrik.
+  useEffect(() => {
+    function onKey(e: KeyboardEvent) {
+      const t = e.target as HTMLElement | null;
+      const typing = !!t && (t.tagName === "INPUT" || t.tagName === "TEXTAREA" || t.tagName === "SELECT" || t.isContentEditable);
+      if (typing || e.altKey) return;
+      if ((e.metaKey || e.ctrlKey) && !e.shiftKey && e.key.toLowerCase() === "b") {
+        e.preventDefault();
+        writeSidebarCollapsed(!readSidebarCollapsed());
+      } else if (e.key === "/" && !e.metaKey && !e.ctrlKey && readSidebarCollapsed()) {
+        openSidebarSearch();
+      }
+    }
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, []);
   const [active, setActive] = useState<NavItemId>("dashboard");
   const [dashboardViewHydrated, setDashboardViewHydrated] = useState(false);
   const [hour, setHour] = useState(new Date().getHours());
@@ -727,6 +881,7 @@ export default function DispatcherDashboardClient({
     router.prefetch("/vehicles");
     router.prefetch("/drivers");
     router.prefetch("/advance-bookings");
+    router.prefetch("/ride-groups");
   }, [router]);
 
   useEffect(() => {
@@ -958,6 +1113,18 @@ export default function DispatcherDashboardClient({
         subtitle: "Munkatársak kezelése",
         icon: <UserCircle2 className="w-5 h-5" />,
       },
+      // Csak adminnak (a diszpécserek – pl. Rebeka, András – nem látják); az oldal és az API is ellenőrzi.
+      ...(user.role === "admin"
+        ? [
+            {
+              id: "driver-app" as NavItemId,
+              label: "Sofőr applikáció",
+              subtitle: "Csak admin · sofőrök az appban",
+              icon: <Smartphone className="w-5 h-5" />,
+              accent: "from-emerald-500 to-teal-600",
+            },
+          ]
+        : []),
       {
         id: "clients",
         label: "Ügyfelek",
@@ -979,6 +1146,13 @@ export default function DispatcherDashboardClient({
         locked: true,
       },
       {
+        id: "ride-groups",
+        label: "Összeültetés",
+        subtitle: "Közös fuvarok",
+        icon: <Link2 className="w-5 h-5" />,
+        accent: "from-indigo-500 to-violet-600",
+      },
+      {
         id: "advance-bookings",
         label: "Előre felvett utak",
         subtitle: "Menetrend felvitele",
@@ -998,7 +1172,7 @@ export default function DispatcherDashboardClient({
         icon: <Settings className="w-5 h-5" />,
       },
     ],
-    [pendingCount, unreadBookingCount, unreadModificationCount]
+    [pendingCount, unreadBookingCount, unreadModificationCount, user.role]
   );
 
   const transformedBookings: DemoBooking[] = useMemo(() => {
@@ -1025,6 +1199,10 @@ export default function DispatcherDashboardClient({
         driver: b.assignedDriverName || undefined,
         assignedVehicle: b.assignedVehicleName || undefined,
         route: b.fromAddress + " → " + b.toAddress,
+        routeLabel: displayRouteLabel(b) || undefined,
+        addressIssue:
+          (b.status === "pending" || b.status === "modified" || b.status === "confirmed") &&
+          (b.addressRequest?.status === "active" || incompleteAddressFields(b).length > 0),
         vehicle: b.assignedVehicleName || "Hozzárendelés függőben",
         pax: b.travelers,
         status: b.status,
@@ -1036,6 +1214,12 @@ export default function DispatcherDashboardClient({
         price: b.price,
         priceCurrency: b.priceCurrency,
         createdAt: b.createdAt,
+        rideGroupId: b.rideGroupId,
+        rideGroupCode: b.rideGroupCode,
+        rideGroupKind: b.rideGroupKind,
+        rideGroupOrder: b.rideGroupOrder,
+        rideGroupSize: b.rideGroupSize,
+        isTest: b.isTest === true,
       };
     });
   }, [realBookings]);
@@ -1055,7 +1239,9 @@ export default function DispatcherDashboardClient({
     return map;
   }, [transformedBookings, cursorDate]);
 
+  const realBookingsAll = realBookings;
   const stats = useMemo(() => {
+    const realBookings = realBookingsAll.filter((b) => !b.isTest);
     const todayStr = todayString();
     const todayBookings = realBookings.filter((b) => b.pickupDate === todayStr);
     const confirmed = realBookings.filter((b) => b.status === "confirmed" || b.status === "in-progress").length;
@@ -1070,7 +1256,7 @@ export default function DispatcherDashboardClient({
       revenue,
       inProgress: realBookings.filter((b) => b.status === "in-progress").length,
     };
-  }, [realBookings]);
+  }, [realBookingsAll]);
 
   const calendarCells = useMemo(() => {
     const y = cursorDate.getFullYear();
@@ -1351,6 +1537,10 @@ export default function DispatcherDashboardClient({
     setDeleteAllError(null);
   }
 
+  function openBooking(bookingId: string) {
+    router.push(`/bookings/${bookingId}`);
+  }
+
   function markAsViewed(bookingId: string) {
     setViewedBookingIds(prev => new Set([...prev, bookingId]));
   }
@@ -1370,6 +1560,8 @@ export default function DispatcherDashboardClient({
     if (id === "drivers") return router.push("/drivers");
     if (id === "bookings") return router.push("/bookings");
     if (id === "advance-bookings") return router.push("/advance-bookings");
+    if (id === "ride-groups") return router.push("/ride-groups");
+    if (id === "driver-app") return router.push("/driver-app");
     if (id === "notifications") return openNotificationsPage();
     setActive(id);
   }
@@ -1386,6 +1578,8 @@ export default function DispatcherDashboardClient({
       drivers: ["sofőr", "munkatárs", "driver", "gépjárművezető"],
       clients: ["ügyfél", "partner", "cég", "partnercég"],
       "advance-bookings": ["előre", "felvett", "menetrend felvitele", "tömeges"],
+      "driver-app": ["sofőr app", "sofőr applikáció", "alkalmazás", "telefon", "belépés"],
+      "ride-groups": ["összeültetés", "közös fuvar", "összekötés", "utak összekötése", "egy autóban", "csoport"],
       documentation: ["dokumentáció", "súgó", "útmutató", "segítség", "help"],
       settings: ["beállítás", "profil", "jelszó", "fiók"],
     };
@@ -1412,6 +1606,174 @@ export default function DispatcherDashboardClient({
   }, [navItems, router]);
 
 
+  const renderSelectedDayCard = (extraClass: string, bodyMaxH?: string, compactList = compactDay) => (
+    <div className={`${extraClass} rounded-3xl bg-white shadow-xl shadow-slate-900/[0.04] border border-slate-200/80 overflow-hidden`}>
+      <div className={`${compactDay ? "px-3 py-2 gap-2" : "px-6 py-5 gap-3"} border-b border-slate-200/80 bg-gradient-to-r from-white via-slate-50/70 to-blue-50/40 flex flex-wrap items-center justify-between`}>
+        <div>
+          {!compactDay && (
+            <div className="text-[10px] font-black tracking-[0.22em] uppercase text-slate-400 mb-0.5">Kiválasztott nap</div>
+          )}
+          <h3 className={`font-serif ${compactDay ? "text-[15px] gap-2" : "text-[22px] gap-3"} font-bold tracking-tight text-slate-900 flex flex-wrap items-center gap-y-1`}>
+            {isSelectedToday && (
+              <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-gradient-to-r from-blue-600 to-indigo-700 text-white text-[10px] font-black tracking-widest uppercase shadow shadow-blue-600/30">
+                Ma
+              </span>
+            )}
+            <span className="whitespace-nowrap">
+              {selectedDateObj.toLocaleDateString("hu-HU", { month: "long", day: "numeric", year: "numeric" })} ·{" "}
+              <span className="text-slate-500">{HUN_WEEKDAYS_LONG[selectedDateObj.getDay()]}</span>
+            </span>
+          </h3>
+        </div>
+        <div className={`flex flex-wrap items-center [&>*]:whitespace-nowrap ${compactDay ? "gap-1.5 [&>*]:!px-2 [&>*]:!py-1 [&>*]:!text-[9.5px] [&>*]:!tracking-wider [&>*]:!shadow-none" : "gap-2"}`}>
+          <div className="px-3 py-1.5 rounded-xl bg-slate-50 border border-slate-200 text-xs font-bold text-slate-600 flex items-center gap-1.5">
+            <CalendarCheck className="w-3.5 h-3.5 text-blue-600" />
+            {selectedBookings.length} foglalás
+          </div>
+          {selectedBookings.length >= 2 && (
+            <button
+              onClick={() =>
+                router.push(`/ride-groups/new?date=${dateKeyOf(selectedDateParts[0], selectedDateParts[1], selectedDateParts[2])}`)
+              }
+              className="px-3.5 py-2 rounded-xl border border-indigo-200 bg-indigo-50 text-indigo-700 text-[11px] font-black tracking-widest uppercase hover:bg-indigo-100 hover:-translate-y-0.5 transition flex items-center gap-1.5"
+            >
+              <Link2 className="w-3.5 h-3.5" />
+              Összeültetés
+            </button>
+          )}
+          <button
+            onClick={() => router.push("/bookings/new")}
+            className="px-3.5 py-2 rounded-xl bg-gradient-to-r from-slate-900 to-slate-800 text-white text-[11px] font-black tracking-widest uppercase shadow-lg shadow-slate-900/25 hover:-translate-y-0.5 transition flex items-center gap-1.5"
+          >
+            <PlusCircle className="w-3.5 h-3.5" />
+            Új foglalás erre a napra
+          </button>
+        </div>
+      </div>
+      <div key={selectedDateKey} className={`p-2 ${bodyMaxH ?? (compactDay ? "max-h-[calc(100vh-140px)]" : "max-h-[460px]")} overflow-y-auto cal-day-in`}>
+        {selectedBookings.length === 0 ? (
+          <div className="py-16 px-8 flex flex-col items-center justify-center text-center">
+            <div className="w-20 h-20 rounded-[28px] bg-gradient-to-br from-slate-50 to-slate-100 border border-slate-200 flex items-center justify-center mb-4 shadow-inner">
+              <CalendarIcon className="w-10 h-10 text-slate-300" strokeWidth={1.4} />
+            </div>
+            <div className="font-serif text-xl font-bold text-slate-700 mb-1">Nincs foglalás ezen a napon</div>
+              <div className="text-sm text-slate-500 mb-4 max-w-sm">Kattints az &quot;Erre a napra&quot; gombra új foglalás létrehozásához, vagy válaszd ki egy másik napot a naptárból.</div>
+          </div>
+        ) : (
+          compactList ? (
+          <ul className="p-2 space-y-1.5">
+            {selectedBookings.map((b) => (
+              <li
+                key={b.id}
+                onClick={() => { markAsViewed(b.id); openBooking(b.id); }}
+                className="relative flex cursor-pointer items-center gap-2.5 overflow-hidden rounded-xl border border-slate-200 bg-white py-2 pl-4 pr-3 transition-all hover:border-slate-300 hover:shadow-md"
+              >
+                <div className={`absolute left-0 top-0 bottom-0 w-1.5 bg-gradient-to-b ${tileGradient(b)}`} />
+                {/* Arial: egyszerű számjegyek (a mono betű kitöltött/áthúzott 0-ja helyett), hogy ne lehessen benézni. */}
+                <span
+                  className="shrink-0 w-[46px] text-[16px] font-bold tabular-nums text-slate-900"
+                  style={{ fontFamily: "Arial, Helvetica, sans-serif" }}
+                >
+                  {b.time}
+                </span>
+                <span className={`shrink-0 inline-flex items-center rounded-md bg-gradient-to-r ${tileGradient(b)} px-2 py-0.5 text-[9.5px] font-black uppercase tracking-wider text-white shadow-sm`}>
+                  {tileLabel(b)}
+                </span>
+                {b.routeLabel && (
+                  <span className="shrink-0 rounded bg-slate-800 px-1.5 py-[1px] text-[10px] font-black text-white">{b.routeLabel}</span>
+                )}
+                <span className="shrink-0 text-[12px] font-bold text-slate-700">{b.assignedVehicle || "–"}</span>
+                <span className="min-w-0 truncate text-[12.5px] font-bold text-slate-900">{b.driver || <span className="italic font-semibold text-slate-400">nincs sofőr</span>}</span>
+              </li>
+            ))}
+          </ul>
+          ) : (
+          <ul className="p-4 space-y-3">
+            {selectedBookings.map((b) => {
+              const s = statusColor(b.status);
+              const isNewBadge = isNewBooking(b);
+              return (
+                <li
+                  key={b.id}
+                  className="group relative rounded-2xl border border-slate-200 bg-white hover:shadow-lg hover:border-slate-300 transition-all p-4 overflow-hidden"
+                >
+                  <div className={`absolute left-0 top-0 bottom-0 w-1.5 bg-gradient-to-b ${tileGradient(b)}`} />
+                  <div className="flex items-start gap-4 pl-2">
+                    {/* Időpont: sima fekete szöveg, színes négyzet nélkül — így mindig jól olvasható */}
+                    <div className="shrink-0 w-16 pt-0.5 flex flex-col items-center gap-1">
+                      <span className="font-mono font-black text-[18px] leading-none tracking-tight tabular-nums text-slate-900">{b.time}</span>
+                      {isNewBadge && (
+                        <span className="px-1 py-[1px] rounded bg-white text-blue-700 text-[8px] font-black shadow-sm border border-blue-200">
+                          ÚJ
+                        </span>
+                      )}
+                    </div>
+                    <div className="flex-1 min-w-0">
+                      <div className="flex flex-wrap items-center gap-2 mb-1.5">
+                        <span className="font-bold text-slate-900 truncate">{b.client}</span>
+                        <span className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-full border text-[9.5px] font-black tracking-wider uppercase ${s.chip}`}>
+                          <span className={`w-1.5 h-1.5 rounded-full ${s.dot} ${b.status === "in-progress" ? "animate-pulse" : ""}`} />
+                          {s.label}
+                        </span>
+                        <span className={`inline-flex items-center px-2 py-0.5 rounded-md bg-gradient-to-r ${tileGradient(b)} text-white text-[9.5px] font-black tracking-wider uppercase shadow-sm`}>
+                          {tileLabel(b)}
+                        </span>
+                        <AddedByChip b={b} />
+                        <RideGroupChip b={b} />
+                        {isNewBadge && (
+                          <span className="inline-flex items-center px-2 py-0.5 rounded-md bg-blue-100 text-blue-700 border border-blue-200 text-[9.5px] font-black tracking-wider uppercase">
+                            🔵 ÚJ
+                          </span>
+                        )}
+                      </div>
+                      <div className="flex flex-wrap items-center gap-x-4 gap-y-1 text-[12px] text-slate-600 font-medium">
+                        <span className="inline-flex items-center gap-1.5">
+                          <MapPin className="w-3.5 h-3.5 text-slate-400" />
+                          {b.routeLabel && <span className="shrink-0 rounded bg-slate-800 px-1.5 py-[1px] text-[10px] font-black text-white">{b.routeLabel}</span>}
+                                <span className="truncate max-w-[24rem]">{b.route}</span>
+                        </span>
+                        <span className="inline-flex items-center gap-1.5">
+                          <CarFront className="w-3.5 h-3.5 text-slate-400" />
+                          {b.vehicle}
+                        </span>
+                        <span className="inline-flex items-center gap-1.5">
+                          <Users2 className="w-3.5 h-3.5 text-slate-400" />
+                          {b.pax} fő
+                        </span>
+                      </div>
+                    </div>
+                    <div className="shrink-0 flex flex-col items-end gap-1.5">
+                      {b.price !== undefined && (
+                        <div className="font-black text-slate-900 text-lg tracking-tight tabular-nums">
+                          {formatPrice(b.price, b.priceCurrency)}
+                        </div>
+                      )}
+                      <div className="flex gap-1.5">
+                        <button
+                          onClick={() => { markAsViewed(b.id); openBooking(b.id); }}
+                          className="px-3 py-1.5 rounded-xl border border-slate-200 text-[10.5px] font-bold text-slate-600 hover:bg-slate-50 transition"
+                        >
+                          Részletek
+                        </button>
+                        <button
+                          onClick={() => { markAsViewed(b.id); openBooking(b.id); }}
+                          className="px-3 py-1.5 rounded-xl bg-gradient-to-r from-slate-900 to-slate-800 text-white text-[10.5px] font-black tracking-wider uppercase shadow hover:-translate-y-0.5 transition"
+                        >
+                          Szerkesztés
+                        </button>
+                      </div>
+                    </div>
+                  </div>
+                </li>
+              );
+            })}
+          </ul>
+          )
+        )}
+      </div>
+    </div>
+  );
+
   return (
     <div className="min-h-screen text-slate-900 antialiased _dbg-grad-bg bg-gradient-to-br from-slate-50 via-blue-50/30 to-indigo-50/40">
       <div className="fixed inset-0 pointer-events-none overflow-hidden">
@@ -1420,11 +1782,26 @@ export default function DispatcherDashboardClient({
         <div className="absolute top-1/3 right-1/4 w-80 h-80 rounded-full bg-amber-300/10 blur-3xl" />
       </div>
       <div className="relative z-10 flex min-h-screen w-full">
-        <aside className="w-[280px] shrink-0 bg-white/85 backdrop-blur-2xl border-r border-slate-200/70 flex flex-col sticky top-0 h-screen overflow-hidden">
+        <aside
+          className={`${sidebarCollapsed ? "w-[84px]" : "w-[280px]"} shrink-0 bg-white/85 backdrop-blur-2xl border-r border-slate-200/70 flex flex-col sticky top-0 h-screen overflow-hidden transition-[width] duration-300 ease-[cubic-bezier(0.22,1,0.36,1)]`}
+        >
           {/* Logo */}
-          <div className="px-6 pt-6 pb-5 border-b border-slate-200/70">
-            <div className="flex items-center gap-3.5">
-              <div className="relative w-11 h-11 rounded-2xl bg-gradient-to-br from-blue-600 via-blue-700 to-indigo-800 shadow-lg shadow-blue-700/30 flex items-center justify-center ring-2 ring-white">
+          <div className={`${sidebarCollapsed ? "px-0 pt-6 pb-5 flex justify-center" : "px-6 pt-6 pb-5"} border-b border-slate-200/70`}>
+            {sidebarCollapsed ? (
+              <button
+                type="button"
+                onClick={toggleSidebar}
+                onMouseEnter={(e) => showRailTip(e, "Menü kinyitása", "⌘B / Ctrl+B")}
+                onMouseLeave={() => setRailTip(null)}
+                aria-label="Menü kinyitása"
+                className="relative w-11 h-11 rounded-2xl bg-gradient-to-br from-blue-600 via-blue-700 to-indigo-800 shadow-lg shadow-blue-700/30 flex items-center justify-center ring-2 ring-white transition duration-200 ease-out hover:-translate-y-0.5 hover:shadow-xl active:scale-95"
+              >
+                <span className="text-white font-black text-lg tracking-tight">P</span>
+                <div className="absolute -bottom-0.5 -right-0.5 w-3.5 h-3.5 rounded-full bg-gradient-to-br from-amber-400 to-amber-600 ring-2 ring-white" />
+              </button>
+            ) : (
+            <div className="flex items-center gap-3.5 whitespace-nowrap">
+              <div className="relative shrink-0 w-11 h-11 rounded-2xl bg-gradient-to-br from-blue-600 via-blue-700 to-indigo-800 shadow-lg shadow-blue-700/30 flex items-center justify-center ring-2 ring-white">
                 <span className="text-white font-black text-lg tracking-tight">P</span>
                 <div className="absolute -bottom-0.5 -right-0.5 w-3.5 h-3.5 rounded-full bg-gradient-to-br from-amber-400 to-amber-600 ring-2 ring-white" />
               </div>
@@ -1433,26 +1810,56 @@ export default function DispatcherDashboardClient({
                 <span className="text-[10px] font-black tracking-[0.22em] text-slate-400 uppercase">Pannon Transfer</span>
               </div>
             </div>
+            )}
           </div>
 
           {/* Szűrés / quick search */}
-          <div className="px-5 pt-5 pb-3">
+          <div className={sidebarCollapsed ? "hidden" : "px-5 pt-3 pb-1.5"} data-sidebar-search="true">
             <GlobalSearch bookings={realBookings} pages={searchPages} onRefresh={() => void fetchBookings()} />
           </div>
+          {sidebarCollapsed && (
+            <div className="pt-3 pb-1.5 flex justify-center">
+              <button
+                type="button"
+                onClick={openSidebarSearch}
+                onMouseEnter={(e) => showRailTip(e, "Keresés", "Foglalás, ügyfél, jármű…  ( / )")}
+                onMouseLeave={() => setRailTip(null)}
+                aria-label="Keresés"
+                className="w-12 h-11 rounded-2xl border border-slate-200 bg-slate-50/80 text-slate-500 hover:text-slate-900 hover:bg-white hover:shadow-sm hover:border-slate-300 transition-all duration-200 ease-out active:scale-95 flex items-center justify-center"
+              >
+                <Search className="w-[18px] h-[18px]" />
+              </button>
+            </div>
+          )}
 
           {/* Nav */}
-          <nav className="flex-1 overflow-y-auto px-3 pb-4 pt-1 scroll-smooth [scrollbar-width:thin]">
-            <div className="px-3 mb-2">
-              <span className="text-[10px] font-black tracking-[0.22em] uppercase text-slate-400">Menü</span>
-            </div>
+          <nav
+            onScroll={() => setRailTip(null)}
+            className={`flex-1 overflow-y-auto overflow-x-hidden ${sidebarCollapsed ? "px-3.5" : "px-3"} pb-4 pt-1 scroll-smooth [scrollbar-width:thin]`}
+          >
+            {sidebarCollapsed ? (
+              <div className="mx-auto mb-2 mt-1 h-px w-8 rounded-full bg-slate-200" />
+            ) : (
+              <div className="px-3 mb-1 whitespace-nowrap">
+                <span className="text-[10px] font-black tracking-[0.22em] uppercase text-slate-400">Menü</span>
+              </div>
+            )}
             <ul className="space-y-1.5">
               {navItems.map((item) => {
                 const isActive = active === item.id;
                 return (
                   <li key={item.id}>
                     <button
-                      onClick={() => openNavItem(item.id)}
-                      className={`w-full flex items-center gap-3 px-3 py-2.5 rounded-xl text-sm font-semibold transition-[background-color,box-shadow,color,scale] duration-300 ease-[cubic-bezier(0.22,1,0.36,1)] active:scale-[0.98] group relative ${
+                      onClick={() => {
+                        setRailTip(null);
+                        openNavItem(item.id);
+                      }}
+                      onMouseEnter={(e) => showRailTip(e, item.label, item.subtitle)}
+                      onMouseLeave={() => setRailTip(null)}
+                      onFocus={(e) => showRailTip(e, item.label, item.subtitle)}
+                      onBlur={() => setRailTip(null)}
+                      aria-label={sidebarCollapsed ? item.label : undefined}
+                      className={`w-full flex items-center whitespace-nowrap ${sidebarCollapsed ? "justify-center gap-0 px-0" : "gap-3 px-3"} py-2.5 rounded-xl text-sm font-semibold transition-[background-color,box-shadow,color,scale] duration-300 ease-[cubic-bezier(0.22,1,0.36,1)] active:scale-[0.98] group relative ${
                         isActive
                           ? "text-white"
                           : "text-slate-600 hover:bg-white hover:text-slate-900 hover:shadow-sm"
@@ -1473,7 +1880,13 @@ export default function DispatcherDashboardClient({
                           : "bg-slate-100 text-slate-500 group-hover:bg-white group-hover:text-slate-700 ring-1 ring-slate-200/70 group-hover:ring-slate-200"
                       }`}>
                         {item.icon}
+                        {sidebarCollapsed && item.badge !== undefined && (
+                          <span className="absolute -top-1.5 -right-1.5 h-[18px] min-w-[18px] px-1 rounded-full text-[9px] font-black flex items-center justify-center bg-gradient-to-r from-blue-500 to-indigo-600 text-white ring-2 ring-white shadow-sm shadow-blue-500/30">
+                            {item.badge}
+                          </span>
+                        )}
                       </span>
+                      {!sidebarCollapsed && (<>
                       <span className="relative flex-1 text-left flex flex-col items-start leading-tight">
                         <span className={`text-[13.5px] transition-colors duration-300 ${isActive ? "text-white" : ""}`}>{item.label}</span>
                         {item.subtitle && (
@@ -1496,6 +1909,7 @@ export default function DispatcherDashboardClient({
                           {item.badge}
                         </span>
                       )}
+                      </>)}
                     </button>
                   </li>
                 );
@@ -1504,7 +1918,45 @@ export default function DispatcherDashboardClient({
           </nav>
 
           {/* User block */}
-          <div className="px-4 py-3 border-t border-slate-200/80 bg-gradient-to-br from-slate-50/90 to-white/90 backdrop-blur-xl">
+          {sidebarCollapsed ? (
+          <div className="py-3 border-t border-slate-200/80 bg-gradient-to-br from-slate-50/90 to-white/90 backdrop-blur-xl flex flex-col items-center gap-2.5">
+            {user.requireTwoFactor && !user.twoFactorEnabled && (
+              <button
+                onClick={() => router.push("/two-factor")}
+                onMouseEnter={(e) => showRailTip(e, "Kétfaktoros védelem bekapcsolása")}
+                onMouseLeave={() => setRailTip(null)}
+                aria-label="Kétfaktoros védelem bekapcsolása"
+                className="w-9 h-9 rounded-xl bg-gradient-to-r from-amber-50 to-orange-50 border border-amber-200 text-amber-600 flex items-center justify-center hover:shadow-sm transition"
+              >
+                <ShieldAlert className="w-4 h-4" />
+              </button>
+            )}
+            <div
+              className="relative"
+              onMouseEnter={(e) => showRailTip(e, user.name || user.email.split("@")[0], `${roleMeta.label} · ${user.email}`)}
+              onMouseLeave={() => setRailTip(null)}
+            >
+              <div className={`w-10 h-10 rounded-2xl ring-2 ring-white shadow-md flex items-center justify-center font-black text-[13px] bg-gradient-to-br ${roleMeta.avatarClass}`}>
+                {monogramOf(user.name || user.email)}
+              </div>
+              <div className={`absolute -bottom-0.5 -right-0.5 w-4 h-4 rounded-lg shadow-sm flex items-center justify-center ${roleMeta.starClass}`}>
+                <Star className="w-2 h-2" fill="currentColor" strokeWidth={0} />
+              </div>
+            </div>
+            <button
+              onClick={handleLogout}
+              onMouseEnter={(e) => showRailTip(e, "Kijelentkezés")}
+              onMouseLeave={() => setRailTip(null)}
+              aria-label="Kijelentkezés"
+              className="w-8 h-8 rounded-xl border border-slate-200 bg-white text-slate-500 hover:text-rose-600 hover:border-rose-200 hover:bg-rose-50 transition-all flex items-center justify-center"
+            >
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth={2} className="w-4 h-4">
+                <path strokeLinecap="round" strokeLinejoin="round" d="M15.75 9V5.25A2.25 2.25 0 0013.5 3h-6a2.25 2.25 0 00-2.25 2.25v13.5A2.25 2.25 0 007.5 21h6a2.25 2.25 0 002.25-2.25V15M12 9l-3 3m0 0l3 3m-3-3h12.75" />
+              </svg>
+            </button>
+          </div>
+          ) : (
+          <div className="px-4 py-3 border-t border-slate-200/80 bg-gradient-to-br from-slate-50/90 to-white/90 backdrop-blur-xl whitespace-nowrap">
             {user.requireTwoFactor && !user.twoFactorEnabled && (
               <button
                 onClick={() => router.push("/two-factor")}
@@ -1546,14 +1998,56 @@ export default function DispatcherDashboardClient({
               </button>
             </div>
           </div>
+          )}
         </aside>
+
+        {/* Összecsukott menü: felirat a kijelölt ikon mellett */}
+        {sidebarCollapsed && railTip && (
+          <motion.div
+            key={railTip.label}
+            initial={{ opacity: 0, x: -6 }}
+            animate={{ opacity: 1, x: 0 }}
+            transition={{ duration: 0.16, ease: [0.22, 1, 0.36, 1] }}
+            className="pointer-events-none fixed z-[90] -translate-y-1/2"
+            style={{ top: railTip.top, left: railTip.left }}
+          >
+            <div className="relative rounded-xl bg-slate-900 px-3 py-2 shadow-xl shadow-slate-900/25 ring-1 ring-white/10 whitespace-nowrap">
+              <span className="absolute -left-1 top-1/2 -translate-y-1/2 w-2.5 h-2.5 rotate-45 rounded-[2px] bg-slate-900" />
+              <div className="relative text-[12.5px] font-bold text-white leading-tight">{railTip.label}</div>
+              {railTip.subtitle && <div className="relative mt-0.5 text-[10.5px] font-medium text-slate-400 leading-tight">{railTip.subtitle}</div>}
+            </div>
+          </motion.div>
+        )}
 
         {/* ========== MAIN ========== */}
         <main className="flex-1 min-w-0 flex flex-col h-screen overflow-hidden">
           {/* Top bar */}
           <header className="shrink-0 z-20 bg-white/70 backdrop-blur-2xl border-b border-slate-200/70 px-8 py-4">
             <div className="flex items-center justify-between gap-6">
-              <div>
+              <div className="flex items-center gap-4 min-w-0">
+              <button
+                type="button"
+                onClick={toggleSidebar}
+                aria-label={sidebarCollapsed ? "Menü kinyitása" : "Menü összecsukása"}
+                aria-expanded={!sidebarCollapsed}
+                title={`${sidebarCollapsed ? "Menü kinyitása" : "Menü összecsukása"} (⌘B / Ctrl+B)`}
+                className="group shrink-0 w-11 h-11 rounded-2xl bg-white border border-slate-200 text-slate-600 shadow-sm hover:text-slate-900 hover:border-slate-300 hover:shadow-md active:scale-95 transition-all duration-200 ease-out flex items-center justify-center"
+              >
+                <span className="relative block w-[18px] h-[14px]">
+                  <span className="absolute left-0 top-0 h-[2px] w-full rounded-full bg-current transition-all duration-300 ease-[cubic-bezier(0.22,1,0.36,1)]" />
+                  <span
+                    className={`absolute left-0 top-1/2 -translate-y-1/2 h-[2px] rounded-full bg-current transition-all duration-300 ease-[cubic-bezier(0.22,1,0.36,1)] ${
+                      sidebarCollapsed ? "w-full" : "w-[62%] group-hover:w-full"
+                    }`}
+                  />
+                  <span
+                    className={`absolute left-0 bottom-0 h-[2px] rounded-full bg-current transition-all duration-300 ease-[cubic-bezier(0.22,1,0.36,1)] ${
+                      sidebarCollapsed ? "w-full" : "w-[82%] group-hover:w-full"
+                    }`}
+                  />
+                </span>
+              </button>
+              <div className="min-w-0">
                 <div className="flex items-center gap-2 text-xs font-bold text-slate-500">
                   <Home className="w-3.5 h-3.5" />
                   <span>Diszpécser Központ</span>
@@ -1566,6 +2060,7 @@ export default function DispatcherDashboardClient({
                     {roleMeta.accessLevel} / 10 Jogosultság
                   </span>
                 </h1>
+              </div>
               </div>
               <div className="flex items-center gap-3">
                 <div className="hidden md:flex items-center gap-2 px-4 py-2 rounded-2xl bg-white border border-slate-200 shadow-sm">
@@ -1800,10 +2295,10 @@ export default function DispatcherDashboardClient({
                 onDeleteAll={() => setDeleteAllModal("confirm1")}
               />
             ) : active === "calendar" ? (
-              <div className="h-full flex flex-col">
-                <section className="flex-1 flex flex-col rounded-[2.5rem] bg-white shadow-xl shadow-slate-900/[0.04] border border-slate-200/80 min-h-[800px] overflow-hidden">
+              <div className="h-full flex items-start gap-4">
+                <section className="flex-1 min-w-0 flex flex-col rounded-[2.5rem] bg-white shadow-xl shadow-slate-900/[0.04] border border-slate-200/80 min-h-[800px] overflow-hidden">
                   {/* Calendar toolbar */}
-                  <div className="px-7 pt-6 pb-4 flex flex-col sm:flex-row sm:items-center justify-between gap-4 border-b border-slate-200/80 w-full bg-gradient-to-br from-slate-50/80 via-white to-blue-50/40 shrink-0">
+                  <div className={`px-6 py-3 flex flex-col sm:flex-row sm:items-center justify-between gap-4 border-b border-slate-200/80 w-full bg-gradient-to-br from-slate-50/80 via-white to-blue-50/40 shrink-0`}>
                     <div className="flex items-center gap-4 w-full">
                       <div className="flex-1 min-w-0">
                         <div className="text-[10px] font-black tracking-[0.22em] uppercase text-slate-400 mb-0.5">Teljes képernyős naptár</div>
@@ -1839,7 +2334,7 @@ export default function DispatcherDashboardClient({
                     {(["Hétfő", "Kedd", "Szerda", "Csütörtök", "Péntek", "Szombat", "Vasárnap"] as const).map((d, i) => {
                       const weekend = i >= 5;
                       return (
-                        <div key={d} className={`px-3 py-3 text-[11px] font-black tracking-[0.16em] uppercase text-center ${weekend ? "text-rose-500/80" : "text-slate-500"}`}>
+                        <div key={d} className={`px-3 py-1.5 text-[11px] font-black tracking-[0.16em] uppercase text-center ${weekend ? "text-rose-500/80" : "text-slate-500"}`}>
                           {d}
                         </div>
                       );
@@ -1861,16 +2356,12 @@ export default function DispatcherDashboardClient({
                       return (
                         <div
                           key={cell.key}
-                          onClick={(e) => {
+                          onClick={() => {
                             if (!cell.inMonth) {
                               changeCursorMonth(new Date(cell.year, cell.month, 1));
                             }
+                            // A nap a jobb oldali panelen nyílik meg, nem kell popover.
                             setSelectedDateKey(cell.key);
-                            if (bookings.length > 0) {
-                              const r = e.currentTarget.getBoundingClientRect();
-                              setPopoverAnchor({ top: r.top, bottom: r.bottom, left: r.left, right: r.right });
-                              setPopoverKey(popoverKey === cell.key ? null : cell.key);
-                            }
                           }}
                           onMouseLeave={() => {
                             setPopoverKey(null);
@@ -1916,10 +2407,10 @@ export default function DispatcherDashboardClient({
                                   onClick={(e) => {
                                     e.stopPropagation();
                                     markAsViewed(b.id);
-                                    router.push(`/bookings/${b.id}`);
+                                    openBooking(b.id);
                                   }}
                                   title={b.advance && b.addedBy ? `${b.client} – Felvette: ${prettyActor(b.addedBy)}` : undefined}
-                                  className={`relative pl-2 pr-1.5 py-1 rounded-lg text-[10px] leading-tight font-semibold bg-gradient-to-r ${tileGradient(b)} text-white shadow-sm cursor-pointer transition-[translate,scale,filter,box-shadow] duration-200 ease-[cubic-bezier(0.22,1,0.36,1)] hover:brightness-110 hover:-translate-y-px hover:shadow-md active:translate-y-0 active:scale-[0.97]`}
+                                  className={`relative pl-2.5 pr-2 pt-1.5 pb-1 rounded-lg text-[12px] leading-tight font-semibold bg-gradient-to-r ${tileGradient(b)} text-white shadow-sm cursor-pointer transition-[translate,scale,filter,box-shadow] duration-200 ease-[cubic-bezier(0.22,1,0.36,1)] hover:brightness-110 hover:-translate-y-px hover:shadow-md active:translate-y-0 active:scale-[0.97]`}
                                 >
                                   {isNewBadge && (
                                     <span className="absolute -top-0.5 -left-0.5 px-1 py-[1px] rounded bg-white text-blue-700 text-[7px] font-black shadow-sm border border-blue-200">
@@ -1970,7 +2461,7 @@ export default function DispatcherDashboardClient({
                                           onClick={(e) => {
                                             e.stopPropagation();
                                             markAsViewed(b.id);
-                                            router.push(`/bookings/${b.id}`);
+                                            openBooking(b.id);
                                           }}
                                           className="group relative flex items-center gap-3 rounded-xl border border-slate-200/80 bg-white p-3 cursor-pointer hover:shadow-md hover:border-slate-300 hover:-translate-y-[1px] active:translate-y-0 active:scale-[0.99] transition-all duration-200 ease-out overflow-hidden"
                                         >
@@ -1997,10 +2488,20 @@ export default function DispatcherDashboardClient({
                                                 {tileLabel(b)}
                                               </span>
                                               <AddedByChip b={b} />
+                                      <RideGroupChip b={b} />
                                             </div>
                                             <div className="flex items-center gap-1 text-[11px] text-slate-500 font-medium">
                                               <MapPin className="w-3 h-3 text-slate-400 shrink-0" />
+                                              {b.routeLabel && <span className="shrink-0 rounded bg-slate-800 px-1.5 py-[1px] text-[10px] font-black text-white">{b.routeLabel}</span>}
                                               <span className="truncate">{b.route}</span>
+                                            </div>
+                                            <div className="mt-0.5 flex items-center gap-1 text-[11px] text-slate-700 font-semibold">
+                                              <Users2 className="w-3 h-3 text-slate-400 shrink-0" />
+                                              <span className="truncate">{b.travelerLabel}</span>
+                                            </div>
+                                            <div className="mt-0.5 flex items-center gap-3 text-[10.5px] text-slate-500 font-medium">
+                                              <span className="flex min-w-0 items-center gap-1"><UserCircle2 className="w-3 h-3 text-slate-400 shrink-0" /><span className="truncate">{b.driver || "Nincs sofőr"}</span></span>
+                                              <span className="flex min-w-0 items-center gap-1"><CarFront className="w-3 h-3 text-slate-400 shrink-0" /><span className="truncate">{b.assignedVehicle || "–"}</span></span>
                                             </div>
                                           </div>
 
@@ -2018,7 +2519,18 @@ export default function DispatcherDashboardClient({
                                 </div>
 
                                 <div className="shrink-0 px-4 py-2.5 border-t border-slate-200/80 bg-slate-50/50 flex items-center justify-between">
-                                  <span className="text-[10px] font-bold tracking-[0.18em] uppercase text-slate-400">Kattints a részletekért</span>
+                                  {bookings.length >= 2 ? (
+                                    <Link
+                                      href={`/ride-groups/new?date=${dateKeyOf(cell.year, cell.month, cell.day)}`}
+                                      onClick={(e) => e.stopPropagation()}
+                                      className="text-[10.5px] font-black tracking-widest uppercase text-indigo-700 hover:text-indigo-800 flex items-center gap-1 rounded-md px-1.5 py-0.5 focus:outline-none focus:ring-2 focus:ring-indigo-200"
+                                    >
+                                      <Link2 className="w-3 h-3" />
+                                      Összeültetés
+                                    </Link>
+                                  ) : (
+                                    <span className="text-[10px] font-bold tracking-[0.18em] uppercase text-slate-400">Kattints a részletekért</span>
+                                  )}
                                   <span
                                     role="button"
                                     tabIndex={0}
@@ -2047,6 +2559,9 @@ export default function DispatcherDashboardClient({
                     })}
                   </div>
                 </section>
+                <aside className="w-[30%] min-w-[320px] max-w-[480px] shrink-0 sticky top-0" data-selected-day-section="true">
+                  {renderSelectedDayCard("", "max-h-[calc(100vh-130px)]", true)}
+                </aside>
               </div>
             ) : (
               <div className="flex flex-col lg:flex-row gap-6">
@@ -2214,10 +2729,10 @@ export default function DispatcherDashboardClient({
                                   onClick={(e) => {
                                     e.stopPropagation();
                                     markAsViewed(b.id);
-                                    router.push(`/bookings/${b.id}`);
+                                    openBooking(b.id);
                                   }}
                                   title={b.advance && b.addedBy ? `${b.client} – Felvette: ${prettyActor(b.addedBy)}` : undefined}
-                                  className={`relative pl-2 pr-1.5 py-1 rounded-lg text-[10px] leading-tight font-semibold bg-gradient-to-r ${tileGradient(b)} text-white shadow-sm cursor-pointer transition-[translate,scale,filter,box-shadow] duration-200 ease-[cubic-bezier(0.22,1,0.36,1)] hover:brightness-110 hover:-translate-y-px hover:shadow-md active:translate-y-0 active:scale-[0.97]`}
+                                  className={`relative pl-2.5 pr-2 pt-1.5 pb-1 rounded-lg text-[12px] leading-tight font-semibold bg-gradient-to-r ${tileGradient(b)} text-white shadow-sm cursor-pointer transition-[translate,scale,filter,box-shadow] duration-200 ease-[cubic-bezier(0.22,1,0.36,1)] hover:brightness-110 hover:-translate-y-px hover:shadow-md active:translate-y-0 active:scale-[0.97]`}
                                 >
                                   {isNewBadge && (
                                     <span className="absolute -top-0.5 -left-0.5 px-1 py-[1px] rounded bg-white text-blue-700 text-[7px] font-black shadow-sm border border-blue-200">
@@ -2268,7 +2783,7 @@ export default function DispatcherDashboardClient({
                                           onClick={(e) => {
                                             e.stopPropagation();
                                             markAsViewed(b.id);
-                                            router.push(`/bookings/${b.id}`);
+                                            openBooking(b.id);
                                           }}
                                           className="group relative flex items-center gap-3 rounded-xl border border-slate-200/80 bg-white p-3 cursor-pointer hover:shadow-md hover:border-slate-300 hover:-translate-y-[1px] active:translate-y-0 active:scale-[0.99] transition-all duration-200 ease-out overflow-hidden"
                                         >
@@ -2295,10 +2810,20 @@ export default function DispatcherDashboardClient({
                                                 {tileLabel(b)}
                                               </span>
                                               <AddedByChip b={b} />
+                                      <RideGroupChip b={b} />
                                             </div>
                                             <div className="flex items-center gap-1 text-[11px] text-slate-500 font-medium">
                                               <MapPin className="w-3 h-3 text-slate-400 shrink-0" />
+                                              {b.routeLabel && <span className="shrink-0 rounded bg-slate-800 px-1.5 py-[1px] text-[10px] font-black text-white">{b.routeLabel}</span>}
                                               <span className="truncate">{b.route}</span>
+                                            </div>
+                                            <div className="mt-0.5 flex items-center gap-1 text-[11px] text-slate-700 font-semibold">
+                                              <Users2 className="w-3 h-3 text-slate-400 shrink-0" />
+                                              <span className="truncate">{b.travelerLabel}</span>
+                                            </div>
+                                            <div className="mt-0.5 flex items-center gap-3 text-[10.5px] text-slate-500 font-medium">
+                                              <span className="flex min-w-0 items-center gap-1"><UserCircle2 className="w-3 h-3 text-slate-400 shrink-0" /><span className="truncate">{b.driver || "Nincs sofőr"}</span></span>
+                                              <span className="flex min-w-0 items-center gap-1"><CarFront className="w-3 h-3 text-slate-400 shrink-0" /><span className="truncate">{b.assignedVehicle || "–"}</span></span>
                                             </div>
                                           </div>
 
@@ -2316,7 +2841,18 @@ export default function DispatcherDashboardClient({
                                 </div>
 
                                 <div className="shrink-0 px-4 py-2.5 border-t border-slate-200/80 bg-slate-50/50 flex items-center justify-between">
-                                  <span className="text-[10px] font-bold tracking-[0.18em] uppercase text-slate-400">Kattints a részletekért</span>
+                                  {bookings.length >= 2 ? (
+                                    <Link
+                                      href={`/ride-groups/new?date=${dateKeyOf(cell.year, cell.month, cell.day)}`}
+                                      onClick={(e) => e.stopPropagation()}
+                                      className="text-[10.5px] font-black tracking-widest uppercase text-indigo-700 hover:text-indigo-800 flex items-center gap-1 rounded-md px-1.5 py-0.5 focus:outline-none focus:ring-2 focus:ring-indigo-200"
+                                    >
+                                      <Link2 className="w-3 h-3" />
+                                      Összeültetés
+                                    </Link>
+                                  ) : (
+                                    <span className="text-[10px] font-bold tracking-[0.18em] uppercase text-slate-400">Kattints a részletekért</span>
+                                  )}
                                   <span
                                     role="button"
                                     tabIndex={0}
@@ -2351,125 +2887,7 @@ export default function DispatcherDashboardClient({
                   data-selected-day-section="true"
                   className="grid grid-cols-1 xl:grid-cols-5 gap-6"
                 >
-                  <div className="xl:col-span-3 rounded-3xl bg-white shadow-xl shadow-slate-900/[0.04] border border-slate-200/80 overflow-hidden">
-                    <div className="px-6 py-5 border-b border-slate-200/80 bg-gradient-to-r from-white via-slate-50/70 to-blue-50/40 flex flex-wrap items-center justify-between gap-3">
-                      <div>
-                        <div className="text-[10px] font-black tracking-[0.22em] uppercase text-slate-400 mb-0.5">Kiválasztott nap</div>
-                        <h3 className="font-serif text-[22px] font-bold tracking-tight text-slate-900 flex items-center gap-3">
-                          {isSelectedToday && (
-                            <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-gradient-to-r from-blue-600 to-indigo-700 text-white text-[10px] font-black tracking-widest uppercase shadow shadow-blue-600/30">
-                              Ma
-                            </span>
-                          )}
-                          {selectedDateObj.toLocaleDateString("hu-HU", { month: "long", day: "numeric", year: "numeric" })} ·{" "}
-                          <span className="text-slate-500">{HUN_WEEKDAYS_LONG[selectedDateObj.getDay()]}</span>
-                        </h3>
-                      </div>
-                      <div className="flex items-center gap-2">
-                        <div className="px-3 py-1.5 rounded-xl bg-slate-50 border border-slate-200 text-xs font-bold text-slate-600 flex items-center gap-1.5">
-                          <CalendarCheck className="w-3.5 h-3.5 text-blue-600" />
-                          {selectedBookings.length} foglalás
-                        </div>
-                        <button
-                          onClick={() => router.push("/bookings/new")}
-                          className="px-3.5 py-2 rounded-xl bg-gradient-to-r from-slate-900 to-slate-800 text-white text-[11px] font-black tracking-widest uppercase shadow-lg shadow-slate-900/25 hover:-translate-y-0.5 transition flex items-center gap-1.5"
-                        >
-                          <PlusCircle className="w-3.5 h-3.5" />
-                          Új foglalás erre a napra
-                        </button>
-                      </div>
-                    </div>
-                    <div key={selectedDateKey} className="p-2 max-h-[460px] overflow-y-auto cal-day-in">
-                      {selectedBookings.length === 0 ? (
-                        <div className="py-16 px-8 flex flex-col items-center justify-center text-center">
-                          <div className="w-20 h-20 rounded-[28px] bg-gradient-to-br from-slate-50 to-slate-100 border border-slate-200 flex items-center justify-center mb-4 shadow-inner">
-                            <CalendarIcon className="w-10 h-10 text-slate-300" strokeWidth={1.4} />
-                          </div>
-                          <div className="font-serif text-xl font-bold text-slate-700 mb-1">Nincs foglalás ezen a napon</div>
-                            <div className="text-sm text-slate-500 mb-4 max-w-sm">Kattints az &quot;Erre a napra&quot; gombra új foglalás létrehozásához, vagy válaszd ki egy másik napot a naptárból.</div>
-                        </div>
-                      ) : (
-                        <ul className="p-4 space-y-3">
-                          {selectedBookings.map((b) => {
-                            const s = statusColor(b.status);
-                            const isNewBadge = isNewBooking(b);
-                            return (
-                              <li
-                                key={b.id}
-                                className="group relative rounded-2xl border border-slate-200 bg-white hover:shadow-lg hover:border-slate-300 transition-all p-4 overflow-hidden"
-                              >
-                                <div className={`absolute left-0 top-0 bottom-0 w-1.5 bg-gradient-to-b ${tileGradient(b)}`} />
-                                <div className="flex items-start gap-4 pl-2">
-                                  {/* Időpont: sima fekete szöveg, színes négyzet nélkül — így mindig jól olvasható */}
-                                  <div className="shrink-0 w-16 pt-0.5 flex flex-col items-center gap-1">
-                                    <span className="font-mono font-black text-[18px] leading-none tracking-tight tabular-nums text-slate-900">{b.time}</span>
-                                    {isNewBadge && (
-                                      <span className="px-1 py-[1px] rounded bg-white text-blue-700 text-[8px] font-black shadow-sm border border-blue-200">
-                                        ÚJ
-                                      </span>
-                                    )}
-                                  </div>
-                                  <div className="flex-1 min-w-0">
-                                    <div className="flex flex-wrap items-center gap-2 mb-1.5">
-                                      <span className="font-bold text-slate-900 truncate">{b.client}</span>
-                                      <span className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-full border text-[9.5px] font-black tracking-wider uppercase ${s.chip}`}>
-                                        <span className={`w-1.5 h-1.5 rounded-full ${s.dot} ${b.status === "in-progress" ? "animate-pulse" : ""}`} />
-                                        {s.label}
-                                      </span>
-                                      <span className={`inline-flex items-center px-2 py-0.5 rounded-md bg-gradient-to-r ${tileGradient(b)} text-white text-[9.5px] font-black tracking-wider uppercase shadow-sm`}>
-                                        {tileLabel(b)}
-                                      </span>
-                                      <AddedByChip b={b} />
-                                      {isNewBadge && (
-                                        <span className="inline-flex items-center px-2 py-0.5 rounded-md bg-blue-100 text-blue-700 border border-blue-200 text-[9.5px] font-black tracking-wider uppercase">
-                                          🔵 ÚJ
-                                        </span>
-                                      )}
-                                    </div>
-                                    <div className="flex flex-wrap items-center gap-x-4 gap-y-1 text-[12px] text-slate-600 font-medium">
-                                      <span className="inline-flex items-center gap-1.5">
-                                        <MapPin className="w-3.5 h-3.5 text-slate-400" />
-                                        <span className="truncate max-w-[24rem]">{b.route}</span>
-                                      </span>
-                                      <span className="inline-flex items-center gap-1.5">
-                                        <CarFront className="w-3.5 h-3.5 text-slate-400" />
-                                        {b.vehicle}
-                                      </span>
-                                      <span className="inline-flex items-center gap-1.5">
-                                        <Users2 className="w-3.5 h-3.5 text-slate-400" />
-                                        {b.pax} fő
-                                      </span>
-                                    </div>
-                                  </div>
-                                  <div className="shrink-0 flex flex-col items-end gap-1.5">
-                                    {b.price !== undefined && (
-                                      <div className="font-black text-slate-900 text-lg tracking-tight tabular-nums">
-                                        {formatPrice(b.price, b.priceCurrency)}
-                                      </div>
-                                    )}
-                                    <div className="flex gap-1.5">
-                                      <button
-                                        onClick={() => { markAsViewed(b.id); router.push(`/bookings/${b.id}`); }}
-                                        className="px-3 py-1.5 rounded-xl border border-slate-200 text-[10.5px] font-bold text-slate-600 hover:bg-slate-50 transition"
-                                      >
-                                        Részletek
-                                      </button>
-                                      <button
-                                        onClick={() => { markAsViewed(b.id); router.push(`/bookings/${b.id}`); }}
-                                        className="px-3 py-1.5 rounded-xl bg-gradient-to-r from-slate-900 to-slate-800 text-white text-[10.5px] font-black tracking-wider uppercase shadow hover:-translate-y-0.5 transition"
-                                      >
-                                        Szerkesztés
-                                      </button>
-                                    </div>
-                                  </div>
-                                </div>
-                              </li>
-                            );
-                          })}
-                        </ul>
-                      )}
-                    </div>
-                  </div>
+                  {renderSelectedDayCard("xl:col-span-3")}
                 </section>
               </div>
             </div>
@@ -2892,6 +3310,15 @@ function NotificationsView({
                         <span className="font-bold text-slate-700">{event.travelerName}</span>
                         {event.companyName && <span>{event.companyName}</span>}
                         <span>{event.pickupDate} · {event.pickupTime}</span>
+                        {event.rideGroupId && (
+                          <Link
+                            href={`/ride-groups/${event.rideGroupId}`}
+                            onClick={(e) => e.stopPropagation()}
+                            className="inline-flex items-center gap-1 rounded-md border border-indigo-200 bg-indigo-50 px-1.5 py-0.5 font-bold text-indigo-700 hover:bg-indigo-100"
+                          >
+                            <Link2 className="h-3 w-3" /> Közös fuvar: {event.rideGroupCode}
+                          </Link>
+                        )}
                         {event.actor && <span>Rögzítette: {event.actor}</span>}
                       </div>
                       {event.changes && event.changes.length > 0 && (

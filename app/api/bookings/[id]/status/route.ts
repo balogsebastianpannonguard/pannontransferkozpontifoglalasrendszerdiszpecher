@@ -1,3 +1,4 @@
+import { syncNiPrices } from "@/lib/ni-pricing";
 import { NextRequest, NextResponse } from "next/server";
 import { getCurrentSession } from "@/lib/auth";
 import {
@@ -74,6 +75,11 @@ export async function POST(
       if (existing.assignedDriverId) {
         await updateDriver(existing.assignedDriverId, { status: "active" });
       }
+    }
+
+    // NI fejenkénti ár: ha egy közös autóban lévő út lemondásra kerül (vagy visszaáll), a többiek sávja változik.
+    if (oldStatus !== body.status && (body.status === "cancelled" || oldStatus === "cancelled") && (existing.rideGroupId || isNiBooking(existing))) {
+      await syncNiPrices([id], user.email, body.status === "cancelled" ? `#${existing.bookingCode} lemondva` : `#${existing.bookingCode} visszaállítva`);
     }
 
     await createAuditLog({

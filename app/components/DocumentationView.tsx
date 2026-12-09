@@ -240,6 +240,75 @@ const DOCUMENTATION_SECTIONS: DocumentationSection[] = [
     ],
   },
   {
+    id: "ride-groups",
+    title: "Összeültetés",
+    subtitle: "Utak összekötése és utasok közös autóba ültetése – kézzel",
+    summary:
+      "Az Összeültetés menüpontban több foglalást egy közös fuvarba foghatsz. Kétféle van: az utasok összeültetése (több foglalás utasai egyszerre, egy autóban utaznak) és az utak összekötése (ugyanaz a sofőr és autó egymás után viszi le az utakat). Minden kézzel történik: a rendszer semmit nem von össze magától, csak figyelmeztet, ha valami nem stimmel.",
+    keywords: [
+      "összeültetés",
+      "közös fuvar",
+      "összekötés",
+      "utak összekötése",
+      "egy autóban",
+      "csoport",
+      "sorrend",
+      "férőhely",
+    ],
+    canDo: [
+      "Kijelölhetsz több foglalást a Foglalások listában (Összeültetés gomb), a naptár napi ablakában, vagy az Összeültetés menüben.",
+      "Beállíthatod a felvételi sorrendet (fel/le nyilak vagy Időrendbe gomb) és utasonként a felvételi időt – ez a foglaláson is átvezetődik.",
+      "Egy lépésben kioszthatod a sofőrt és az autót az összes útra, és egy összesítő e-mailben kiküldheted a sofőrnek.",
+      "Betehetsz és kivehetsz utat, illetve az egészet szétbonthatod – a foglalások ilyenkor sem törlődnek.",
+    ],
+    whenToUse: [
+      "Ha ugyanannál a cégnél többen ugyanakkor, hasonló helyre utaznak, és egy autó elég nekik.",
+      "Ha egy sofőr egymás után több rövid utat is le tud vinni ugyanazzal az autóval.",
+    ],
+    tips: [
+      "A naptárban a lánc ikon és az 1/3 jelzés mutatja, hogy az út egy közös fuvar része; kattintásra megnyílik a közös fuvar.",
+      "A sofőr kiválasztásakor azonnal látod, ha nem fér be mindenki, vagy ha a sofőrnek/autónak ugyanekkor másik útja van.",
+      "A Sofőrök és Járművek kártyáin látszik, hány közelgő közös fuvarjuk van.",
+    ],
+    warnings: [
+      "A rendszer nem tilt: figyelmeztetés esetén név szerint vállalnod kell a kiosztást. Nézd át a figyelmeztetéseket.",
+      "Ha a sofőrnek kiküldés után módosítasz (időpont, sorrend, tag, kiosztás), a sofőr a régi adatokat ismeri – az oldal ezt jelzi, küldd ki újra.",
+      "Ha olyan utas idejét módosítod, akit már értesítettél (Véglegesítés), a foglalás oldalán küldd ki neki újra a véglegesítést.",
+      "A számlázás továbbra is foglalásonként, a saját árával történik; a közös fuvar összege csak tájékoztató.",
+      "Közös ár (kapcsolható): a közös fuvar oldalán bekapcsolva megadod a teljes árat, és a program szétosztja a foglalásokra – egyenlően, utasszám szerint vagy kézzel. A részek összege mindig pontosan a teljes ár.",
+      "A közös árból jövő részek a szokásos szabályokkal kerülnek a foglalásokra: diszpécsernél az ártartományon kívüli rész admin-jóváhagyásra megy. Kikapcsoláskor, kivételkor vagy szétbontáskor az eredeti árak visszaállíthatók.",
+    ],
+    related: ["Foglalások", "Naptár & Menetrend", "Sofőrök", "Járművek"],
+    icon: Users,
+    accent: "from-indigo-500 to-violet-600",
+    steps: [
+      {
+        title: "Közös fuvar létrehozása",
+        details: [
+          "Foglalások listában nyomd meg az Összeültetés gombot, jelöld ki az utakat, válaszd ki a típust, majd Összeültetés.",
+          "Vagy a naptárban kattints egy napra, és a napi ablak alján válaszd az Összeültetés lehetőséget.",
+          "Vagy egy foglalás oldalán az Összeültetés panelben: Összeültetés más úttal, illetve hozzáadás egy aznapi közös fuvarhoz.",
+        ],
+      },
+      {
+        title: "Beállítás és kiküldés",
+        details: [
+          "Állítsd be a sorrendet és szükség esetén a felvételi időket.",
+          "Válassz sofőrt és autót, nézd át a figyelmeztetéseket, majd Kiosztás mind az összes útra.",
+          "Nyomd meg a Kiküldés sofőrnek gombot: a sofőr egy összesítő e-mailt kap, az utak pedig egyenként megjelennek a sofőri felületén.",
+        ],
+      },
+      {
+        title: "Módosítás, kivétel, szétbontás",
+        details: [
+          "Út hozzáadásánál az új út automatikusan megkapja a csoport sofőrjét és autóját.",
+          "Kivételnél eldöntheted, hogy a sofőr/autó kiosztás megmaradjon-e az adott úton.",
+          "Szétbontásnál minden út újra önálló lesz; eldöntheted, hogy a kiosztások megmaradjanak-e.",
+        ],
+      },
+    ],
+  },
+  {
     id: "notifications",
     title: "Értesítések",
     subtitle: "Új események, partneri módosítások és operatív figyelmeztetések",

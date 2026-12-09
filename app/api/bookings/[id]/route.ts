@@ -1,3 +1,6 @@
+import { syncNiPrices } from "@/lib/ni-pricing";
+import { isNiBooking } from "@/lib/ni-recipients";
+import { detachDeletedBooking } from "@/lib/ride-groups";
 import { NextRequest, NextResponse } from "next/server";
 import { getCurrentSession, isVerifiedAdmin } from "@/lib/auth";
 import {
@@ -8,7 +11,9 @@ import {
   type Booking,
 } from "@/lib/bookings";
 import { createAuditLog } from "@/lib/audit-logs";
-import { getPartnerPricingByKey } from "@/lib/partner-pricing";
+import { checkDispatcherPriceRange, withdrawPriceApproval } from "@/lib/booking-price";
+import { normalizeRouteLabel } from "@/lib/route-label";
+import { settleAddressRequestAfterEdit } from "@/lib/address-request";
 
 export const dynamic = "force-dynamic";
 
@@ -35,7 +40,7 @@ export async function GET(
   try {
     const { id } = await params;
     const booking = await getBookingById(id);
-    if (!booking) {
+    if (!booking || (booking.isTest && !(await isVerifiedAdmin(user)))) {
       return NextResponse.json({ error: "Foglalás nem található" }, { status: 404 });
     }
     return NextResponse.json({ booking });
@@ -100,6 +105,7 @@ export async function PATCH(
       "plannedDriverName",
       "plannedVehicleId",
       "plannedVehicleName",
+      "routeLabel",
       "price",
       "priceCurrency",
       "createdBy",
@@ -109,6 +115,14 @@ export async function PATCH(
       if (field in body) {
         (patch as any)[field] = (body as any)[field];
       }
+    }
+
+    if ("flightNumber" in patch) {
+      const fn = String(patch.flightNumber ?? "").replace(/\s+/g, "").toUpperCase();
+      if (fn.length > 12) {
+        return NextResponse.json({ error: "A járatszám legfeljebb 12 karakter lehet." }, { status: 400 });
+      }
+      patch.flightNumber = fn;
     }
 
     if ("luggage" in patch) {
@@ -132,6 +146,10 @@ export async function PATCH(
         const v = patch[field];
         patch[field] = typeof v === "string" ? v.trim().slice(0, 200) : "";
       }
+    }
+
+    if ("routeLabel" in patch) {
+      patch.routeLabel = normalizeRouteLabel(patch.routeLabel);
     }
 
     if ("travelerPhone" in patch) {
@@ -189,27 +207,21 @@ export async function PATCH(
 
     // Ha diszpécer módosítja az árat, ellenőrizze a partner pricing alapján. Más pénznemnél (nem HUF) a
     // forintban számolt partner-ártartomány nem értelmezhető, ott ezt a jóváhagyási kaput kihagyjuk.
-    const effectiveCurrency = (patch.priceCurrency ?? existing.priceCurrency ?? "HUF") as string;
-    if ("price" in patch && user.role === "dispatcher" && existing.portal && effectiveCurrency === "HUF") {
-      const partnerPricing = await getPartnerPricingByKey(existing.portal, { seedIfMissing: false });
-      if (partnerPricing && partnerPricing.vehicles.length > 0) {
-        const prices = partnerPricing.vehicles.map((v) => v.newPrice2026);
-        const minAcceptable = Math.min(...prices) * 0.7;
-        // A partner-árazásból számolt felső határ reálisan alacsony tud lenni (pl. kisebb partnereknél
-        // ~260 000 Ft), ami szükségtelen jóváhagyást kényszerít ki hosszabb/különleges utaknál - ezért
-        // sosem alacsonyabb 1 500 000 Ft-nál.
-        const maxAcceptable = Math.max(Math.max(...prices) * 1.5, 1_500_000);
-        const requestedPrice = Number(patch.price);
-
-        if (requestedPrice < minAcceptable || requestedPrice > maxAcceptable) {
-          return NextResponse.json({
-            needsApproval: true,
-            message: "Az ár jóváhagyásra vár",
-            minAcceptable: Math.round(minAcceptable),
-            maxAcceptable: Math.round(maxAcceptable),
-          });
-        }
+    if ("price" in patch) {
+      const range = await checkDispatcherPriceRange(existing, Number(patch.price), patch.priceCurrency as string | undefined, user.role);
+      if (range) {
+        return NextResponse.json({
+          needsApproval: true,
+          message: "Az ár jóváhagyásra vár",
+          minAcceptable: range.minAcceptable,
+          maxAcceptable: range.maxAcceptable,
+        });
       }
+    }
+
+    // Ha a foglalás még egy korábbi ár-jóváhagyásra vár, az új (közvetlenül beírt) ár felülírja → a kérés megszűnik.
+    if ("price" in patch && existing.priceApprovalStatus === "pending_approval") {
+      await withdrawPriceApproval(id, user.email, "Jóváhagyási kérés visszavonva – a diszpécser új árat írt be");
     }
 
     const fieldLabels: Record<string, string> = {
@@ -279,6 +291,26 @@ export async function PATCH(
     // A diszpécseri módosításokról (pl. felvételi időpont, sofőr/jármű, egyéb adatok)
     // nem küldünk e-mailt az utasnak/NI-nak — csak a véglegesítésről vagy a lemondásról.
 
+    // NI fejenkénti ár: utasszám, útvonal, kategória vagy állapot változásakor a tarifa szerint átvezetjük
+    // (közös autóban az egész autóra). Ha a diszpécser most maga írt be árat, azt nem írjuk felül.
+    const niRelevant = ["travelers", "fromAddress", "toAddress", "category", "status"].some((k) => k in patch);
+    if (niRelevant && !("price" in patch) && (existing.rideGroupId || isNiBooking(existing))) {
+      const repriced = await syncNiPrices([id], user.email, "a foglalás adatai módosultak");
+      if (repriced.length > 0) {
+        const fresh = await getBookingById(id);
+        if (fresh) {
+          const settled = "fromAddress" in patch || "toAddress" in patch ? await settleAddressRequestAfterEdit(fresh, user.email) : null;
+          return NextResponse.json({ booking: settled ?? fresh, niRepriced: repriced.map((r) => r.bookingCode) });
+        }
+      }
+    }
+
+    // Ha a diszpécser beírta a pontos címet, a futó címbekérés lezárul (több emlékeztető nem megy ki).
+    if ("fromAddress" in patch || "toAddress" in patch) {
+      const settled = await settleAddressRequestAfterEdit(touched ?? updated, user.email);
+      if (settled) return NextResponse.json({ booking: settled });
+    }
+
     return NextResponse.json({ booking: touched ?? updated });
   } catch (err) {
     console.error("[booking PATCH error]", err);
@@ -317,6 +349,13 @@ export async function DELETE(
     const deleted = await deleteBookingById(id);
     if (!deleted) {
       return NextResponse.json({ error: "A törlés sikertelen" }, { status: 400 });
+    }
+
+    // Ha egy közös fuvar (összeültetés) tagja volt, onnan is kikerül.
+    if (existing.rideGroupId) {
+      await detachDeletedBooking(id, existing.bookingCode, { email: user.email, name: user.name }).catch((err) =>
+        console.error("[booking DELETE] ride group detach failed", err)
+      );
     }
 
     await createAuditLog({

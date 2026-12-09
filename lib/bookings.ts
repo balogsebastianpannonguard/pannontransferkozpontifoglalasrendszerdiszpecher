@@ -2,7 +2,9 @@ import { ObjectId, Filter } from "mongodb";
 import { getMongoDb } from "./mongodb";
 import type { Currency } from "./currency";
 import { once } from "./once";
-import type { AdditionalPassenger } from "./passengers";
+import type { AdditionalPassenger, ExtraPickup } from "./passengers";
+import type { AddressRequestState } from "./address-check";
+import type { BookingRideGroupFields } from "./ride-groups-shared";
 
 // BookingStatus display logic lives in ./booking-status (no server-only
 // deps) so it stays importable from client components. Re-exported here
@@ -27,7 +29,7 @@ export interface BookingViewer {
   viewedAt: number;
 }
 
-export interface Booking {
+export interface Booking extends BookingRideGroupFields {
   _id?: string;
   portal?: string;
   /** NI: a foglaláson megadott admin e-mail (a partnerportál tölti ki). */
@@ -43,6 +45,8 @@ export interface Booking {
   secondTravelerPhone?: string;
   /** További utasok a fő utason kívül (név kötelező; e-mail, telefon, eltérő felvételi hely opcionális) – a partnerportál tölti ki. */
   additionalPassengers?: AdditionalPassenger[];
+  /** További felvételi pontok saját idővel – a diszpécser veszi fel a közös fuvar oldalán. */
+  extraPickups?: ExtraPickup[];
   companyName?: string;
   paymentMethod: PaymentMethod;
   transferType: TransferType;
@@ -68,6 +72,8 @@ export interface Booking {
   plannedDriverName?: string;
   plannedVehicleId?: string;
   plannedVehicleName?: string;
+  /** Rövid útvonal a naptár csempéjén (pl. "Db-Bp"), a diszpécser adja meg. Üres → automatikus a címekből. */
+  routeLabel?: string;
   driverNotified?: boolean;
   driverAcknowledged?: boolean;
   /** Az utas (foglaló) megkapta-e a "Véglegesítés" visszaigazoló e-mailt. */
@@ -113,11 +119,17 @@ export interface Booking {
   // Track link fields (shared with the partnercégek / driver apps via the same MongoDB collection)
   bookingTrackToken?: string;   // Unique token for the passenger status/modify page
   trackLinkActive?: boolean;    // Set to false by the driver app on trip finalization
+  /** Teszt foglalás: csak admin látja a diszpécser felületen, zölden villog, számlálókba nem számít. */
+  isTest?: boolean;
   sharedLinkToken?: string;     // The company shared-link token used to create this booking (if any)
   /** Mely diszpécserek nyitották meg eddig ezt a foglalást (legutóbbi megtekintésük időpontjával). */
   viewedBy?: BookingViewer[];
   /** Az utolsó megtekintés időpontja - az ennél korábbi auditTrail események már nem jelennek meg értesítésként senkinek. */
   notificationsSeenAt?: number;
+  /** Pontos cím bekérése az utastól (házszám nélküli címnél) – lásd lib/address-request.ts. */
+  addressRequest?: AddressRequestState;
+  /** A diszpécser elfogadta így a címet ("ez a cím így jó") – a pontos szöveghez kötve. */
+  addressOk?: { from?: string; to?: string };
 }
 
 const COLLECTION_NAME = "bookings";
@@ -145,15 +157,21 @@ export function initBookingIndexes() {
         col.createIndex({ pickupDate: 1, pickupTime: 1 }),
         col.createIndex({ createdAt: 1 }),
         col.createIndex({ assignedDriverId: 1 }),
+        col.createIndex({ rideGroupId: 1 }, { sparse: true }),
       ]);
     } catch {}
   });
 }
 
-export async function listAllBookings(filter?: { status?: BookingStatus; fromDate?: string; toDate?: string; priceApprovalStatus?: string }): Promise<Booking[]> {
+export async function listAllBookings(
+  filter?: { status?: BookingStatus; fromDate?: string; toDate?: string; priceApprovalStatus?: string },
+  opts?: { includeTest?: boolean }
+): Promise<Booking[]> {
   await initBookingIndexes();
   const col = await getBookingsCollection();
   const query: Filter<any> = {};
+  // Teszt foglalásokat (isTest) csak admin lát.
+  if (!opts?.includeTest) query.isTest = { $ne: true };
   if (filter?.status) {
     query.status = filter.status;
   }
@@ -443,7 +461,8 @@ export async function createBooking(
 export async function countBookingsByStatus(status?: BookingStatus): Promise<{ pendingCount: number; totalCount: number }> {
   await initBookingIndexes();
   const col = await getBookingsCollection();
-  const totalCount = await col.countDocuments();
-  const pendingCount = await col.countDocuments({ status: 'pending' });
+  // A teszt foglalások (isTest) nem számítanak bele a számlálókba.
+  const totalCount = await col.countDocuments({ isTest: { $ne: true } });
+  const pendingCount = await col.countDocuments({ status: 'pending', isTest: { $ne: true } });
   return { pendingCount, totalCount };
 }

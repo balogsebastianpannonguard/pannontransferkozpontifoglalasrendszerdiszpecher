@@ -5,6 +5,7 @@ import { useRouter, useSearchParams } from "next/navigation";
 import type { Booking, BookingStatus } from "@/lib/bookings";
 import { getStatusDisplay } from "@/lib/booking-status";
 import { formatPrice } from "@/lib/currency";
+import { incompleteAddressFields } from "@/lib/address-check";
 import {
   getAllPartnerMeta,
   getPartnerColorClasses,
@@ -13,6 +14,7 @@ import {
 } from "@/lib/partner-meta";
 import {
   Home,
+  MapPinOff,
   ChevronRight,
   ChevronDown,
   ArrowLeft,
@@ -35,7 +37,17 @@ import {
   Tag,
   MessageSquareText,
   Clock3,
+  Link2,
+  Check,
+  Route,
+  X,
 } from "lucide-react";
+import Link from "next/link";
+import {
+  computeGroupWarnings,
+  RIDE_GROUP_KIND_LABEL,
+  type RideGroupKind,
+} from "@/lib/ride-groups-shared";
 
 interface Stats {
   total: number;
@@ -79,6 +91,17 @@ function formatTimestamp(ts: number): string {
   return `${d.getFullYear()}. ${pad(d.getMonth() + 1)}. ${pad(d.getDate())} · ${pad(d.getHours())}:${pad(d.getMinutes())}`;
 }
 
+/**
+ * Címjelzés a listában (csak még nyitott foglalásnál): "requested" = fut a címbekérés az utasnál,
+ * "unanswered" = az utas az indulásig nem válaszolt, "missing" = házszám nélküli cím, még nincs bekérve.
+ */
+function addressFlag(b: Booking): "requested" | "unanswered" | "missing" | null {
+  if (b.status !== "pending" && b.status !== "modified" && b.status !== "confirmed") return null;
+  if (b.addressRequest?.status === "active") return "requested";
+  if (incompleteAddressFields(b).length === 0) return null;
+  return b.addressRequest?.status === "expired" ? "unanswered" : "missing";
+}
+
 export default function BookingsListClient({
   bookings,
   initialStats,
@@ -90,10 +113,17 @@ export default function BookingsListClient({
   const searchParams = useSearchParams();
   const [activeFilter, setActiveFilter] = useState<"all" | "pending" | "confirmed" | "closed">("all");
   const [activePartnerFilter, setActivePartnerFilter] = useState<string>("all");
+  const [addressOnly, setAddressOnly] = useState(false);
   const [expandedIds, setExpandedIds] = useState<Set<string>>(new Set());
   const [cancellingId, setCancellingId] = useState<string | null>(null);
   const [confirmLoading, setConfirmLoading] = useState(false);
   const [refreshing, setRefreshing] = useState(false);
+  // Összeültetés: kijelölő mód a listában
+  const [groupMode, setGroupMode] = useState(false);
+  const [groupSelected, setGroupSelected] = useState<string[]>([]);
+  const [groupKind, setGroupKind] = useState<RideGroupKind>("shared");
+  const [groupSaving, setGroupSaving] = useState(false);
+  const [groupError, setGroupError] = useState<string | null>(null);
 
   const partnerOptions = useMemo(() => {
     return getAllPartnerMeta()
@@ -126,12 +156,15 @@ export default function BookingsListClient({
     }
   }, [bookings, activeFilter]);
 
+  const addressIssueCount = useMemo(() => bookings.filter((b) => addressFlag(b) !== null).length, [bookings]);
+
   const filteredBookings = useMemo(() => {
-    if (activePartnerFilter === "all") {
-      return statusFilteredBookings;
-    }
-    return statusFilteredBookings.filter((booking) => resolvePartnerMeta(booking)?.id === activePartnerFilter);
-  }, [activePartnerFilter, statusFilteredBookings]);
+    const byPartner =
+      activePartnerFilter === "all"
+        ? statusFilteredBookings
+        : statusFilteredBookings.filter((booking) => resolvePartnerMeta(booking)?.id === activePartnerFilter);
+    return addressOnly ? byPartner.filter((b) => addressFlag(b) !== null) : byPartner;
+  }, [activePartnerFilter, statusFilteredBookings, addressOnly]);
 
   function toggleExpanded(id: string) {
     setExpandedIds((prev) => {
@@ -140,6 +173,51 @@ export default function BookingsListClient({
       else next.add(id);
       return next;
     });
+  }
+
+  const groupSelectedBookings = useMemo(
+    () =>
+      groupSelected
+        .map((id) => bookings.find((b) => b._id === id))
+        .filter((b): b is Booking => !!b)
+        .sort((a, b) => `${a.pickupDate} ${a.pickupTime}`.localeCompare(`${b.pickupDate} ${b.pickupTime}`)),
+    [groupSelected, bookings]
+  );
+  const groupPreview = useMemo(
+    () => (groupSelectedBookings.length >= 2 ? computeGroupWarnings({ kind: groupKind, bookings: groupSelectedBookings }) : []),
+    [groupKind, groupSelectedBookings]
+  );
+
+  function toggleGroupSelect(id: string) {
+    setGroupError(null);
+    setGroupSelected((prev) => (prev.includes(id) ? prev.filter((x) => x !== id) : [...prev, id]));
+  }
+
+  function exitGroupMode() {
+    setGroupMode(false);
+    setGroupSelected([]);
+    setGroupError(null);
+  }
+
+  async function createGroupFromSelection() {
+    if (groupSelectedBookings.length < 2) return;
+    setGroupSaving(true);
+    setGroupError(null);
+    try {
+      const res = await fetch("/api/ride-groups", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        credentials: "include",
+        body: JSON.stringify({ kind: groupKind, bookingIds: groupSelectedBookings.map((b) => b._id) }),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok || !data?.group?._id) throw new Error(data?.error || "Nem sikerült összeültetni.");
+      router.push(`/ride-groups/${data.group._id}?created=1`);
+    } catch (err) {
+      setGroupError(err instanceof Error ? err.message : "Hiba történt.");
+      setGroupSaving(false);
+      router.refresh();
+    }
   }
 
   async function handleRefresh() {
@@ -180,7 +258,7 @@ export default function BookingsListClient({
         <div className="absolute top-1/3 right-1/4 w-80 h-80 rounded-full bg-amber-300/10 blur-3xl" />
       </div>
 
-      <div className="relative z-10 max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-6 pb-16">
+      <div className={`relative z-10 max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-6 ${groupMode ? "pb-52 lg:pb-40" : "pb-16"}`}>
         <header className="sticky top-0 z-30 -mx-4 sm:-mx-6 lg:-mx-8 px-4 sm:px-6 lg:px-8 py-3 bg-white/70 backdrop-blur-2xl border-b border-slate-200/70 mb-6">
           <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-4">
             <div className="flex items-center gap-3 min-w-0">
@@ -210,6 +288,18 @@ export default function BookingsListClient({
               </div>
             </div>
             <div className="flex items-center gap-2">
+              <button
+                onClick={() => (groupMode ? exitGroupMode() : setGroupMode(true))}
+                aria-pressed={groupMode}
+                className={`inline-flex items-center gap-1.5 px-4 py-2.5 rounded-2xl text-xs font-black tracking-wider uppercase shadow-sm hover:-translate-y-0.5 transition-all ${
+                  groupMode
+                    ? "bg-indigo-600 border border-indigo-600 text-white shadow-indigo-600/30"
+                    : "bg-white border border-indigo-200 text-indigo-700 hover:bg-indigo-50"
+                }`}
+              >
+                <Link2 className="w-4 h-4" />
+                {groupMode ? "Kijelölés vége" : "Összeültetés"}
+              </button>
               <button
                 onClick={handleRefresh}
                 className="inline-flex items-center gap-1.5 px-4 py-2.5 rounded-2xl bg-white border border-slate-200 text-slate-700 text-xs font-black tracking-wider uppercase shadow-sm hover:bg-slate-50 hover:shadow-md hover:-translate-y-0.5 transition-all"
@@ -346,6 +436,28 @@ export default function BookingsListClient({
           })}
         </div>
 
+        {(addressIssueCount > 0 || addressOnly) && (
+          <div className="mb-6">
+            <button
+              type="button"
+              onClick={() => setAddressOnly((v) => !v)}
+              aria-pressed={addressOnly}
+              title="Házszám nélküli címek és futó címbekérések"
+              className={`inline-flex items-center gap-2 px-4 py-2 rounded-xl text-[12px] font-bold tracking-wide border transition-all ${
+                addressOnly
+                  ? "bg-amber-500 text-white border-amber-500 shadow-lg shadow-amber-500/25"
+                  : "bg-amber-50 text-amber-800 border-amber-300 hover:bg-amber-100"
+              }`}
+            >
+              <MapPinOff className="w-4 h-4" />
+              Hiányos cím
+              <span className={`inline-flex items-center justify-center h-5 min-w-[1.25rem] px-1.5 rounded-full text-[10px] font-black tabular-nums ${addressOnly ? "bg-white/25 text-white" : "bg-white text-amber-800"}`}>
+                {addressIssueCount}
+              </span>
+            </button>
+          </div>
+        )}
+
         {partnerOptions.length > 0 && (
           <div className="flex flex-wrap items-center gap-2 mb-6">
             <button
@@ -423,11 +535,47 @@ export default function BookingsListClient({
               const partnerMeta = resolvePartnerMeta(b);
               const partnerTone = partnerMeta ? getPartnerColorClasses(partnerMeta.accent) : null;
 
+              const addrFlag = addressFlag(b);
+              const groupSelectable = !b.rideGroupId && b.status !== "cancelled" && b.status !== "completed";
+              const isGroupSelected = groupSelected.includes(b._id || "");
+
               return (
                 <div
                   key={b._id || b.bookingCode}
-                  className="rounded-3xl bg-white shadow-lg shadow-slate-900/[0.04] border border-slate-200/80 overflow-hidden hover:shadow-xl hover:-translate-y-0.5 transition-all"
+                  className={`rounded-3xl bg-white shadow-lg shadow-slate-900/[0.04] border overflow-hidden hover:shadow-xl hover:-translate-y-0.5 transition-all ${
+                    groupMode && isGroupSelected ? "border-indigo-400 ring-4 ring-indigo-100" : "border-slate-200/80"
+                  }`}
                 >
+                  {groupMode && (
+                    <button
+                      type="button"
+                      disabled={!groupSelectable}
+                      onClick={() => toggleGroupSelect(b._id || "")}
+                      aria-pressed={isGroupSelected}
+                      className={`flex w-full items-center gap-3 border-b px-5 py-2.5 text-left text-[12px] font-bold transition sm:px-6 ${
+                        isGroupSelected
+                          ? "border-indigo-200 bg-indigo-50 text-indigo-800"
+                          : groupSelectable
+                            ? "border-slate-200 bg-slate-50/70 text-slate-600 hover:bg-indigo-50/60"
+                            : "cursor-not-allowed border-slate-200 bg-slate-50 text-slate-400"
+                      }`}
+                    >
+                      <span
+                        className={`flex h-5 w-5 shrink-0 items-center justify-center rounded-md border-2 ${
+                          isGroupSelected ? "border-indigo-600 bg-indigo-600 text-white" : "border-slate-300 bg-white"
+                        }`}
+                      >
+                        {isGroupSelected && <Check className="h-3.5 w-3.5" strokeWidth={3} />}
+                      </span>
+                      {isGroupSelected
+                        ? "Kijelölve az összeültetéshez"
+                        : groupSelectable
+                          ? "Kijelölés az összeültetéshez"
+                          : b.rideGroupId
+                            ? `Már egy közös fuvarban van (${b.rideGroupCode || ""})`
+                            : "Lezárt foglalás – nem ültethető össze"}
+                    </button>
+                  )}
                   <div className="p-5 sm:p-6">
                     <div className="flex flex-col xl:flex-row gap-4 xl:gap-6">
                       <div className="flex-1 min-w-0 grid grid-cols-1 md:grid-cols-4 gap-0 md:divide-x divide-slate-200">
@@ -446,6 +594,44 @@ export default function BookingsListClient({
                               <span className={`w-1.5 h-1.5 rounded-full ${s.dot} ${b.status === "in-progress" ? "animate-pulse" : ""}`} />
                               {s.label}
                             </span>
+                            {addrFlag === "missing" && (
+                              <span
+                                title="A címből hiányzik a házszám – a foglalás megnyitásával bekérhető az utastól"
+                                className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full border border-amber-300 bg-amber-50 text-amber-800 text-[10.5px] font-black tracking-wider uppercase"
+                              >
+                                <MapPinOff className="w-3 h-3" />
+                                Hiányos cím
+                              </span>
+                            )}
+                            {addrFlag === "requested" && (
+                              <span
+                                title="A pontos címet bekértük az utastól – 3 óránként emlékeztető megy"
+                                className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full border border-sky-200 bg-sky-50 text-sky-700 text-[10.5px] font-black tracking-wider uppercase"
+                              >
+                                <MapPinOff className="w-3 h-3" />
+                                Cím bekérve
+                              </span>
+                            )}
+                            {addrFlag === "unanswered" && (
+                              <span
+                                title="Az utas nem válaszolt a címbekérésre – telefonon kell egyeztetni"
+                                className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full border border-rose-300 bg-rose-50 text-rose-700 text-[10.5px] font-black tracking-wider uppercase"
+                              >
+                                <MapPinOff className="w-3 h-3" />
+                                Cím: nem válaszolt
+                              </span>
+                            )}
+                            {b.rideGroupId && (
+                              <Link
+                                href={`/ride-groups/${b.rideGroupId}`}
+                                title={`Közös fuvar megnyitása (${b.rideGroupCode || ""})`}
+                                className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full border border-indigo-200 bg-indigo-50 text-indigo-700 text-[10.5px] font-black tracking-wider uppercase hover:bg-indigo-100"
+                              >
+                                <Link2 className="w-3 h-3" />
+                                {b.rideGroupKind === "chain" ? "Összekötve" : "Közös autó"}
+                                {b.rideGroupOrder && b.rideGroupSize ? ` ${b.rideGroupOrder}/${b.rideGroupSize}` : ""}
+                              </Link>
+                            )}
                             {Array.isArray(b.viewedBy) && b.viewedBy.length > 0 && (
                               <span
                                 className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full border border-slate-200 bg-slate-50 text-slate-500 text-[10.5px] font-black tracking-wider uppercase"
@@ -769,6 +955,71 @@ export default function BookingsListClient({
                   <XCircle className="w-4 h-4" />
                 )}
                 Lemondás
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {groupMode && (
+        <div className="fixed inset-x-0 bottom-0 z-40 border-t border-indigo-200 bg-white/95 px-4 py-3 shadow-[0_-12px_40px_-12px_rgba(15,23,42,0.25)] backdrop-blur-xl sm:px-6">
+          <div className="mx-auto flex max-w-7xl flex-col gap-3 lg:flex-row lg:items-center">
+            <div className="min-w-0 flex-1">
+              <div className="flex flex-wrap items-center gap-2 text-sm font-black text-slate-900">
+                <Link2 className="h-4 w-4 text-indigo-600" />
+                {groupSelectedBookings.length} foglalás kijelölve
+                <span className="font-semibold text-slate-500">
+                  · {groupSelectedBookings.reduce((s2, x) => s2 + (Number(x.travelers) || 0), 0)} utas
+                </span>
+              </div>
+              {groupError ? (
+                <div className="mt-1 text-[12.5px] font-bold text-rose-600">{groupError}</div>
+              ) : groupSelectedBookings.length < 2 ? (
+                <div className="mt-1 text-[12.5px] font-semibold text-slate-500">Jelölj ki legalább 2 foglalást a listában.</div>
+              ) : groupPreview.filter((w) => w.level === "warning").length > 0 ? (
+                <ul className="mt-1 space-y-0.5">
+                  {groupPreview
+                    .filter((w) => w.level === "warning")
+                    .slice(0, 3)
+                    .map((w) => (
+                      <li key={w.code} className="text-[12px] font-semibold text-amber-700">
+                        ⚠ {w.message}
+                      </li>
+                    ))}
+                </ul>
+              ) : (
+                <div className="mt-1 text-[12.5px] font-semibold text-emerald-700">Nem találtam problémát.</div>
+              )}
+            </div>
+            <div className="flex flex-wrap items-center gap-2">
+              <div className="flex rounded-2xl border border-slate-200 bg-white p-1" role="group" aria-label="Típus">
+                {(["shared", "chain"] as RideGroupKind[]).map((k) => (
+                  <button
+                    key={k}
+                    onClick={() => setGroupKind(k)}
+                    aria-pressed={groupKind === k}
+                    className={`inline-flex items-center gap-1.5 rounded-xl px-3 py-2 text-[11px] font-black uppercase tracking-wider transition ${
+                      groupKind === k ? "bg-indigo-600 text-white" : "text-slate-500 hover:bg-slate-50"
+                    }`}
+                  >
+                    {k === "chain" ? <Route className="h-3.5 w-3.5" /> : <Users2 className="h-3.5 w-3.5" />}
+                    {RIDE_GROUP_KIND_LABEL[k]}
+                  </button>
+                ))}
+              </div>
+              <button
+                onClick={exitGroupMode}
+                className="inline-flex items-center gap-1.5 px-4 py-2.5 rounded-2xl bg-white border border-slate-200 text-slate-700 text-xs font-black tracking-wider uppercase hover:bg-slate-50"
+              >
+                <X className="w-4 h-4" /> Mégse
+              </button>
+              <button
+                onClick={() => void createGroupFromSelection()}
+                disabled={groupSelectedBookings.length < 2 || groupSaving}
+                className="inline-flex items-center gap-1.5 px-4 py-2.5 rounded-2xl bg-gradient-to-r from-indigo-600 to-violet-600 text-white text-xs font-black tracking-wider uppercase shadow-lg shadow-indigo-600/30 hover:-translate-y-0.5 disabled:opacity-50 disabled:pointer-events-none transition-all"
+              >
+                {groupSaving ? <RefreshCw className="w-4 h-4 animate-spin" /> : <Link2 className="w-4 h-4" />}
+                Összeültetés
               </button>
             </div>
           </div>

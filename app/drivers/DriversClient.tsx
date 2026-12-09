@@ -27,6 +27,7 @@ import {
   ClipboardCheck
 } from "lucide-react";
 import type { Driver, DriverStatus, DriverType } from "@/lib/drivers";
+import { UpcomingGroupsLink, useUpcomingGroupCounts } from "@/app/ride-groups/UpcomingGroupsLink";
 
 const STATUS_META: Record<DriverStatus, { label: string; icon: any; dot: string; bg: string; border: string; text: string }> = {
   active: {
@@ -113,6 +114,7 @@ export default function DriversClient() {
   const [editing, setEditing] = useState<Driver | null>(null);
   const [deleteTarget, setDeleteTarget] = useState<Driver | null>(null);
   const [toast, setToast] = useState<{ ok: boolean; msg: string } | null>(null);
+  const groupCounts = useUpcomingGroupCounts();
 
   const showToast = (ok: boolean, msg: string) => {
     setToast({ ok, msg });
@@ -290,7 +292,7 @@ export default function DriversClient() {
                 </div>
                 <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-6 sm:gap-8">
                   {permanent.map(d => (
-                    <DriverCard key={d._id} driver={d} onEdit={() => setEditing(d)} onDelete={() => setDeleteTarget(d)} onPatch={patchDriver} />
+                    <DriverCard key={d._id} driver={d} groupCount={groupCounts.byDriver[d._id || ""] || 0} onEdit={() => setEditing(d)} onDelete={() => setDeleteTarget(d)} onPatch={patchDriver} />
                   ))}
                 </div>
               </section>
@@ -317,7 +319,7 @@ export default function DriversClient() {
                 </div>
                 <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-6 sm:gap-8">
                   {substitute.map(d => (
-                    <DriverCard key={d._id} driver={d} onEdit={() => setEditing(d)} onDelete={() => setDeleteTarget(d)} onPatch={patchDriver} />
+                    <DriverCard key={d._id} driver={d} groupCount={groupCounts.byDriver[d._id || ""] || 0} onEdit={() => setEditing(d)} onDelete={() => setDeleteTarget(d)} onPatch={patchDriver} />
                   ))}
                 </div>
               </section>
@@ -434,7 +436,7 @@ function StatCard({ title, value, icon: Icon, colorClass, bgClass, glowColor, gl
 }
 
 /* ======= DRIVER CARD ======= */
-function DriverCard({ driver, onPatch, onEdit, onDelete }: any) {
+function DriverCard({ driver, groupCount = 0, onPatch, onEdit, onDelete }: any) {
   const meta = STATUS_META[driver.status as DriverStatus];
   const typeMeta = TYPE_META[driver.type as DriverType];
   const StatusIcon = meta.icon;
@@ -495,6 +497,12 @@ function DriverCard({ driver, onPatch, onEdit, onDelete }: any) {
             </span>
           </div>
         </div>
+
+        {groupCount > 0 && (
+          <div className="-mt-2 mb-5">
+            <UpcomingGroupsLink count={groupCount} filter="driverId" id={driver._id} />
+          </div>
+        )}
 
         <div className="space-y-3 mb-8">
           <InfoRow icon={Phone} label={driver.phone || "Nincs megadva telefonszám"} />

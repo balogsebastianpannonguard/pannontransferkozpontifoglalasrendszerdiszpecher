@@ -130,6 +130,25 @@ export interface Booking extends BookingRideGroupFields {
   addressRequest?: AddressRequestState;
   /** A diszpécser elfogadta így a címet ("ez a cím így jó") – a pontos szöveghez kötve. */
   addressOk?: { from?: string; to?: string };
+  /** A pannontransfer.eu weboldalról érkezett foglalás (portal: "weboldal") fajtája. */
+  webKind?: 'transfer' | 'car-rental' | 'last-minute';
+  /** A weboldal adatbázisában lévő eredeti foglalás azonosítója. */
+  webBookingId?: string;
+  /** A weboldalon megadott forrás (pl. "Magánszemély (Főoldal)", "Autóbérlés"). */
+  webSource?: string;
+  /** Az árajánlat állapota a weboldalas folyamatban. */
+  webQuote?: {
+    status?: 'sent' | 'accepted' | 'rejected' | 'admin_rejected';
+    price?: string;
+    sentAt?: number;
+    respondedAt?: number;
+    rejectReason?: string;
+  };
+  /** A végleges visszaigazolásban az ügyfélnek megküldött sofőr-adatok. */
+  webDriver?: { phone?: string; licensePlate?: string };
+  webFinalConfirmationSentAt?: number;
+  /** Autóbérlés adatai. */
+  webRental?: { carName?: string; licensePlate?: string | null; startDate?: string; endDate?: string; days?: number | null };
 }
 
 const COLLECTION_NAME = "bookings";

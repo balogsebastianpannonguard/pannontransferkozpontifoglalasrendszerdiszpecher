@@ -10,7 +10,8 @@ export type PartnerId =
   | "diehl"
   | "detka"
   | "ibusz"
-  | "ni";
+  | "ni"
+  | "weboldal";
 
 type PartnerAccent =
   | "blue"
@@ -24,7 +25,8 @@ type PartnerAccent =
   | "teal"
   | "indigo"
   | "lime"
-  | "emerald";
+  | "emerald"
+  | "amber";
 
 export interface PartnerMeta {
   id: PartnerId;
@@ -132,6 +134,15 @@ const PARTNER_META: Record<PartnerId, PartnerMeta> = {
     gradient: "from-emerald-400 to-green-600 shadow-emerald-500/25",
     portalPath: "/ni",
   },
+  // Nem partnercég: a pannontransfer.eu weboldalon leadott foglalások (magán, céges, autóbérlés, last minute).
+  weboldal: {
+    id: "weboldal",
+    name: "Pannon Transfer weboldal",
+    short: "Weboldal",
+    accent: "amber",
+    gradient: "from-[#0B3FA8] to-[#0B1A2A] shadow-amber-400/40",
+    portalPath: "",
+  },
 };
 
 /** Régi (egy portálos) azonosítók - a korábbi foglalások továbbra is egy céghez tartozzanak. */
@@ -140,8 +151,26 @@ const LEGACY_PORTAL_IDS: Record<string, PartnerId> = {
   schaeffler: "schaefflerdebrecen",
 };
 
+/** A partnercégek (a weboldal nélkül) – cégválasztókhoz, partnerlistákhoz. */
 export function getAllPartnerMeta(): PartnerMeta[] {
+  return Object.values(PARTNER_META).filter((meta) => meta.id !== "weboldal");
+}
+
+/** Minden foglalási forrás: a partnercégek és a weboldal – szűrőkhöz, összesítőkhöz. */
+export function getAllSourceMeta(): PartnerMeta[] {
   return Object.values(PARTNER_META);
+}
+
+/** Címke a foglaláson: partnercégnél „CATL Partner", a weboldalnál „Weboldal". */
+export function partnerBadgeLabel(meta: PartnerMeta): string {
+  return meta.id === "weboldal" ? "Weboldal" : `${meta.short} Partner`;
+}
+
+/** A weboldalas foglalás fajtájának rövid címkéje (naptár, listák). */
+export function webKindLabel(input: { webKind?: string | null; customerType?: string | null }): string {
+  if (input.webKind === "car-rental") return "Autóbérlés";
+  if (input.webKind === "last-minute") return "Last minute";
+  return input.customerType === "company" ? "Web · céges" : "Web · magán";
 }
 
 export function getPartnerMetaById(id?: string | null): PartnerMeta | null {
@@ -202,6 +231,15 @@ export function resolvePartnerMeta(input: {
 
 export function getPartnerColorClasses(accent: PartnerAccent) {
   switch (accent) {
+    case "amber":
+      return {
+        bg: "bg-amber-100",
+        text: "text-amber-800",
+        border: "border-amber-400",
+        ring: "ring-amber-300",
+        dot: "bg-amber-500",
+        soft: "bg-amber-50",
+      };
     case "slate":
       return {
         bg: "bg-slate-200",

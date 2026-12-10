@@ -183,3 +183,19 @@ html, body {
 @media (prefers-reduced-motion: reduce) {
   .test-booking-glow { animation: none; box-shadow: 0 0 10px 3px rgba(16, 185, 129, 0.8); }
 }
+
+/* A pannontransfer.eu weboldalról érkezett foglalás csempéje a naptárban: a státusz színe megmarad,
+   rajta sárga keret és finom sárga átlós csíkozás (Pannon sárga). */
+.web-booking-tile {
+  outline: 2px solid #F5C518;
+  outline-offset: -2px;
+}
+.web-booking-tile::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  border-radius: inherit;
+  pointer-events: none;
+  background: repeating-linear-gradient(135deg, rgba(245, 197, 24, 0.22) 0 5px, transparent 5px 13px);
+  mix-blend-mode: screen;
+}

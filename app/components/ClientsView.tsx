@@ -4,7 +4,7 @@ import Link from "next/link";
 import { ArrowRight, Building2, Check, Star, Building } from "lucide-react";
 import { motion } from "framer-motion";
 import {
-  getAllPartnerMeta,
+  getAllSourceMeta,
   getPartnerColorClasses,
   resolvePartnerMeta,
 } from "@/lib/partner-meta";
@@ -30,10 +30,11 @@ const partnerDescriptions: Record<string, string> = {
   detka: "DETKA céges transzferek és delegációs utak saját partneroldallal és elkülönített követéssel.",
   ibusz: "IBUSZ Hungary Kft. partnerfoglalások saját partneroldallal és elkülönített követéssel.",
   ni: "National Instruments partnerfoglalások központi diszpécseri integrációval.",
+  weboldal: "A pannontransfer.eu weboldalon leadott foglalások: magán- és céges transzfer, autóbérlés, last minute.",
 };
 
 export function ClientsView({ bookings = [] }: { bookings?: ClientViewBooking[] }) {
-  const partners = getAllPartnerMeta().map((partner) => {
+  const partners = getAllSourceMeta().map((partner) => {
     const partnerBookings = bookings.filter((booking) => resolvePartnerMeta(booking)?.id === partner.id);
     const pendingCount = partnerBookings.filter(
       (booking) => booking.status === "pending" || booking.status === "modified"

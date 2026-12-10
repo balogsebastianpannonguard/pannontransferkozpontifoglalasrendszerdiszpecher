@@ -7,7 +7,8 @@ import { getStatusDisplay } from "@/lib/booking-status";
 import { formatPrice } from "@/lib/currency";
 import { incompleteAddressFields } from "@/lib/address-check";
 import {
-  getAllPartnerMeta,
+  getAllSourceMeta,
+  partnerBadgeLabel,
   getPartnerColorClasses,
   getPartnerMetaById,
   resolvePartnerMeta,
@@ -126,7 +127,7 @@ export default function BookingsListClient({
   const [groupError, setGroupError] = useState<string | null>(null);
 
   const partnerOptions = useMemo(() => {
-    return getAllPartnerMeta()
+    return getAllSourceMeta()
       .map((partner) => ({
         ...partner,
         count: bookings.filter((booking) => resolvePartnerMeta(booking)?.id === partner.id).length,
@@ -699,10 +700,10 @@ export default function BookingsListClient({
                                 : "bg-gradient-to-r from-blue-500/15 to-indigo-500/15 text-blue-700 border border-blue-200"
                             }`}
                           >
-                            {partnerMeta ? `${partnerMeta.short} Partner` : isExecutive ? "Executive" : "Standard"}
+                            {partnerMeta ? partnerBadgeLabel(partnerMeta) : isExecutive ? "Executive" : "Standard"}
                           </div>
                           <div className={`text-[18px] font-black tracking-tight ${partnerTone ? partnerTone.text : isExecutive ? "text-amber-700" : "text-blue-700"}`}>
-                            {partnerMeta ? `${partnerMeta.short} Partner` : isExecutive ? "Executive" : "Standard"}
+                            {partnerMeta ? partnerBadgeLabel(partnerMeta) : isExecutive ? "Executive" : "Standard"}
                           </div>
                           <div className="text-[11px] font-bold text-slate-500 mt-1">
                             {partnerMeta ? partnerMeta.name : categoryLabel(b.category)}

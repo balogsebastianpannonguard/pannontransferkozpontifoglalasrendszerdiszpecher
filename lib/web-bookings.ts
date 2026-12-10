@@ -1,3 +1,4 @@
+import { randomBytes } from "crypto";
 /**
  * A pannontransfer.eu weboldal foglalásai (transzfer igények árajánlat-folyamattal, last minute
  * jelentkezések, autóbérlések, regisztrált utasok). A weboldal ugyanazon a MongoDB fürtön, külön
@@ -181,9 +182,18 @@ export async function callWebsiteApi(
   init: { method: "GET" | "POST" | "PUT"; body?: unknown }
 ): Promise<{ ok: boolean; status: number; data: any }> {
   try {
+    const headers: Record<string, string> = {};
+    if (init.body !== undefined) headers["Content-Type"] = "application/json";
+    if (init.method !== "GET") {
+      // Egyszer használatos jegy a weboldal adatbázisában: ezzel igazoljuk, hogy a hívás a diszpécser rendszerből jön.
+      const ticket = randomBytes(32).toString("hex");
+      const db = await getWebsiteDb();
+      await db.collection("internal_call_tickets").insertOne({ _id: ticket as any, createdAt: Date.now() });
+      headers["x-pt-internal-ticket"] = ticket;
+    }
     const res = await fetch(`${WEBSITE_BASE_URL}${path}`, {
       method: init.method,
-      headers: init.body === undefined ? undefined : { "Content-Type": "application/json" },
+      headers,
       body: init.body === undefined ? undefined : JSON.stringify(init.body),
       cache: "no-store",
     });

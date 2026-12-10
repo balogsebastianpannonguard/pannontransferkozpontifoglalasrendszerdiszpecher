@@ -350,3 +350,18 @@ export function getPartnerColorClasses(accent: PartnerAccent) {
       };
   }
 }
+
+/** Hol tart a weboldalas foglalás árajánlat-folyamata (naptár-csempe, listák). */
+export function webStageLabel(input: {
+  webKind?: string | null;
+  webQuote?: { status?: string | null } | null;
+  webFinalConfirmationSentAt?: number | null;
+}): string | undefined {
+  if (input.webKind && input.webKind !== "transfer") return undefined;
+  const status = input.webQuote?.status;
+  if (status === "admin_rejected") return "Elutasítva";
+  if (status === "rejected") return "Ügyfél elutasította";
+  if (status === "accepted") return input.webFinalConfirmationSentAt ? "Véglegesítve" : "Ügyfél elfogadta";
+  if (status === "sent") return "Ár kiküldve";
+  return "Árajánlatra vár";
+}

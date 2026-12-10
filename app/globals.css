@@ -184,18 +184,18 @@ html, body {
   .test-booking-glow { animation: none; box-shadow: 0 0 10px 3px rgba(16, 185, 129, 0.8); }
 }
 
-/* A pannontransfer.eu weboldalról érkezett foglalás csempéje a naptárban: a státusz színe megmarad,
-   rajta sárga keret és finom sárga átlós csíkozás (Pannon sárga). */
+/* A pannontransfer.eu weboldalról érkezett foglalás csempéje a naptárban: sötétkék alap sárga kerettel
+   (a weboldal színei), a bal szélén a foglalás státuszának színe. */
 .web-booking-tile {
+  --web-status: #f43f5e;
+  background-image: linear-gradient(120deg, #0b1a2a 0%, #123a78 100%) !important;
   outline: 2px solid #F5C518;
   outline-offset: -2px;
+  box-shadow: inset 5px 0 0 var(--web-status), 0 1px 3px rgba(11, 26, 42, 0.35);
 }
-.web-booking-tile::after {
-  content: "";
-  position: absolute;
-  inset: 0;
-  border-radius: inherit;
-  pointer-events: none;
-  background: repeating-linear-gradient(135deg, rgba(245, 197, 24, 0.22) 0 5px, transparent 5px 13px);
-  mix-blend-mode: screen;
-}
+.web-booking-tile--pending { --web-status: #f43f5e; }
+.web-booking-tile--modified { --web-status: #f59e0b; }
+.web-booking-tile--confirmed { --web-status: #3b82f6; }
+.web-booking-tile--in-progress { --web-status: #8b5cf6; }
+.web-booking-tile--completed { --web-status: #10b981; }
+.web-booking-tile--cancelled { --web-status: #94a3b8; opacity: 0.7; }

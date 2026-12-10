@@ -52,7 +52,7 @@ import GlobalSearch, { type SearchPage } from "./GlobalSearch";
 import { DocumentationView } from "./DocumentationView";
 import { FeedbackView } from "./FeedbackView";
 import type { PartnerMeta } from "@/lib/partner-meta";
-import { getPartnerColorClasses, resolvePartnerMeta, webKindLabel } from "@/lib/partner-meta";
+import { getPartnerColorClasses, resolvePartnerMeta, webKindLabel, webStageLabel } from "@/lib/partner-meta";
 import { formatPrice, type Currency } from "@/lib/currency";
 import { getStatusDisplay, type BookingStatus } from "@/lib/booking-status";
 import { displayRouteLabel } from "@/lib/route-label";
@@ -162,6 +162,8 @@ interface DemoBooking {
   isTest?: boolean;
   /** A pannontransfer.eu weboldalról érkezett foglalás címkéje (pl. "Web · magán", "Autóbérlés"). */
   webLabel?: string;
+  /** A weboldalas árajánlat-folyamat állása (pl. "Árajánlatra vár", "Ügyfél elfogadta"). */
+  webStage?: string;
 }
 
 /**
@@ -221,6 +223,8 @@ interface RealBooking {
   travelerPhone: string;
   portal?: string;
   webKind?: string;
+  webQuote?: { status?: string };
+  webFinalConfirmationSentAt?: number;
   customerType?: string;
   companyName?: string;
   userEmail?: string;
@@ -429,6 +433,11 @@ function CalendarTileBody({ b }: { b: DemoBooking }) {
         >
           <Globe className="h-2.5 w-2.5 shrink-0" />
           <span className="truncate">{b.webLabel}</span>
+        </div>
+      )}
+      {b.webStage && (
+        <div className="mt-0.5 truncate text-[10.5px] font-extrabold leading-[14px] text-[#FFE27A]" title={`Weboldalas árajánlat: ${b.webStage}`}>
+          {b.webStage}
         </div>
       )}
       {company && !b.webLabel && (
@@ -1231,6 +1240,7 @@ export default function DispatcherDashboardClient({
         category: b.category,
         partnerMeta,
         webLabel: b.portal === "weboldal" ? webKindLabel(b) : undefined,
+        webStage: b.portal === "weboldal" ? webStageLabel(b) : undefined,
         companyName: b.companyName,
         advance: b.advanceEntry === true,
         addedBy: b.advanceEntry ? b.createdByName || b.createdBy : undefined,
@@ -2435,7 +2445,7 @@ export default function DispatcherDashboardClient({
                                     openBooking(b.id);
                                   }}
                                   title={b.advance && b.addedBy ? `${b.client} – Felvette: ${prettyActor(b.addedBy)}` : undefined}
-                                  className={`relative pl-2.5 pr-2 pt-1.5 pb-1 rounded-lg text-[12px] leading-tight font-semibold bg-gradient-to-r ${tileGradient(b)} ${b.webLabel ? "web-booking-tile" : ""} text-white shadow-sm cursor-pointer transition-[translate,scale,filter,box-shadow] duration-200 ease-[cubic-bezier(0.22,1,0.36,1)] hover:brightness-110 hover:-translate-y-px hover:shadow-md active:translate-y-0 active:scale-[0.97]`}
+                                  className={`relative pl-2.5 pr-2 pt-1.5 pb-1 rounded-lg text-[12px] leading-tight font-semibold bg-gradient-to-r ${tileGradient(b)} ${b.webLabel ? `web-booking-tile web-booking-tile--${b.status}` : ""} text-white shadow-sm cursor-pointer transition-[translate,scale,filter,box-shadow] duration-200 ease-[cubic-bezier(0.22,1,0.36,1)] hover:brightness-110 hover:-translate-y-px hover:shadow-md active:translate-y-0 active:scale-[0.97]`}
                                 >
                                   {isNewBadge && (
                                     <span className="absolute -top-0.5 -left-0.5 px-1 py-[1px] rounded bg-white text-blue-700 text-[7px] font-black shadow-sm border border-blue-200">
@@ -2757,7 +2767,7 @@ export default function DispatcherDashboardClient({
                                     openBooking(b.id);
                                   }}
                                   title={b.advance && b.addedBy ? `${b.client} – Felvette: ${prettyActor(b.addedBy)}` : undefined}
-                                  className={`relative pl-2.5 pr-2 pt-1.5 pb-1 rounded-lg text-[12px] leading-tight font-semibold bg-gradient-to-r ${tileGradient(b)} ${b.webLabel ? "web-booking-tile" : ""} text-white shadow-sm cursor-pointer transition-[translate,scale,filter,box-shadow] duration-200 ease-[cubic-bezier(0.22,1,0.36,1)] hover:brightness-110 hover:-translate-y-px hover:shadow-md active:translate-y-0 active:scale-[0.97]`}
+                                  className={`relative pl-2.5 pr-2 pt-1.5 pb-1 rounded-lg text-[12px] leading-tight font-semibold bg-gradient-to-r ${tileGradient(b)} ${b.webLabel ? `web-booking-tile web-booking-tile--${b.status}` : ""} text-white shadow-sm cursor-pointer transition-[translate,scale,filter,box-shadow] duration-200 ease-[cubic-bezier(0.22,1,0.36,1)] hover:brightness-110 hover:-translate-y-px hover:shadow-md active:translate-y-0 active:scale-[0.97]`}
                                 >
                                   {isNewBadge && (
                                     <span className="absolute -top-0.5 -left-0.5 px-1 py-[1px] rounded bg-white text-blue-700 text-[7px] font-black shadow-sm border border-blue-200">

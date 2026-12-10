@@ -11,6 +11,7 @@ import type { Booking, BookingStatus, PaymentMethod } from "@/lib/bookings";
 import { getStatusDisplay } from "@/lib/booking-status";
 import { looksLikeAirport } from "@/lib/airport-detect";
 import { CURRENCIES, currencySymbol, formatPrice, normalizeCurrency, type Currency } from "@/lib/currency";
+import WebQuotePanel from "./WebQuotePanel";
 import { getPartnerColorClasses, partnerBadgeLabel, resolvePartnerMeta, webKindLabel } from "@/lib/partner-meta";
 import type { Driver } from "@/lib/drivers";
 import type { Vehicle } from "@/lib/vehicles";
@@ -2002,40 +2003,7 @@ export default function BookingDetailClient({
         </motion.header>
 
         {booking.portal === "weboldal" && (
-          <div className="mt-6 relative overflow-hidden rounded-2xl border border-[#F5C518]/50 bg-gradient-to-r from-[#0B1A2A] via-[#112A44] to-[#0B1A2A] px-5 py-4 text-white shadow-lg">
-            <div className="absolute inset-y-0 left-0 w-1.5 bg-[#F5C518]" aria-hidden />
-            <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
-              <div className="min-w-0">
-                <div className="flex flex-wrap items-center gap-2">
-                  <span className="inline-flex items-center rounded-md bg-[#F5C518] px-2 py-0.5 text-[10px] font-black uppercase tracking-widest text-[#0B1A2A]">
-                    {webKindLabel(booking)}
-                  </span>
-                  <span className="text-[13px] font-extrabold">A pannontransfer.eu weboldalról érkezett</span>
-                </div>
-                <p className="mt-1.5 text-[12.5px] font-medium text-white/75">
-                  {booking.webKind === "car-rental"
-                    ? `Autóbérlés: ${booking.webRental?.carName || "bérautó"}${booking.webRental?.licensePlate ? ` (${booking.webRental.licensePlate})` : ""} · ${booking.webRental?.startDate || booking.pickupDate} → ${booking.webRental?.endDate || "?"}`
-                    : booking.webKind === "last-minute"
-                      ? "Last minute jelentkezés – az időpontot egyeztetni kell az ügyféllel."
-                      : booking.webQuote?.status === "sent"
-                        ? `Árajánlat kiküldve (${booking.webQuote.price || "-"}) – az ügyfél válaszára várunk.`
-                        : booking.webQuote?.status === "accepted"
-                          ? `Az ügyfél elfogadta az árajánlatot (${booking.webQuote.price || "-"})${booking.webFinalConfirmationSentAt ? " · végleges visszaigazolás elküldve" : " · véglegesítésre vár"}.`
-                          : booking.webQuote?.status === "rejected"
-                            ? `Az ügyfél elutasította az árajánlatot (${booking.webQuote.price || "-"}).`
-                            : booking.webQuote?.status === "admin_rejected"
-                              ? "A foglalást elutasítottuk / lemondtuk, az ügyfél e-mailt kapott."
-                              : "Árajánlatra vár – az ajánlatot a Weboldal foglalások nézetből lehet kiküldeni."}
-                </p>
-              </div>
-              <a
-                href="/web-bookings"
-                className="shrink-0 inline-flex items-center justify-center gap-2 rounded-xl bg-[#F5C518] px-4 py-2.5 text-[11px] font-black uppercase tracking-wider text-[#0B1A2A] hover:bg-[#ffd633] transition-colors"
-              >
-                Árajánlat és visszaigazolás →
-              </a>
-            </div>
-          </div>
+          <WebQuotePanel booking={booking} onChanged={handleRefresh} notify={pushToast} />
         )}
 
         <motion.div

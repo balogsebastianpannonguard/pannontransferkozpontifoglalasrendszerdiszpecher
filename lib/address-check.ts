@@ -41,7 +41,7 @@ const NAMED_PLACE_RE = new RegExp(
       "kapu", "fokapu", "gate", "porta", "bejarat", "fobejarat", "entrance", "foepulet", "stadion", "arena",
       "sportcsarnok", "uszoda", "furdo", "strand", "aquaticum", "templom", "church", "muzeum", "szinhaz", "mozi",
       "etterem", "restaurant", "kavezo", "cafe", "pub", "bank", "posta", "varoshaza", "polgarmesteri", "kormanyhivatal",
-      "kft", "zrt", "bt", "nyrt", "gmbh", "ltd", "inc", "corp", "catl", "ecopro", "schaeffler", "tama", "ibusz",
+      "kft", "zrt", "bt", "nyrt", "gmbh", "ltd", "inc", "corp", "catl", "ecopro", "schaeffler", "tama", "krones", "keter", "diehl", "detka", "ibusz",
       "emerson", "bmw", "bosch", "continental", "richter", "teva", "krones", "sensirion", "vitesco", "semcorp",
       "halms", "eve", "deufol", "logisztikai", "raktar", "warehouse",
     ].join("|") +

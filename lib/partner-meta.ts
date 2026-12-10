@@ -5,6 +5,10 @@ export type PartnerId =
   | "schaefflermotion"
   | "schaefflerdebrecen"
   | "tama"
+  | "krones"
+  | "keter"
+  | "diehl"
+  | "detka"
   | "ibusz"
   | "ni";
 
@@ -13,6 +17,9 @@ type PartnerAccent =
   | "cyan"
   | "sky"
   | "rose"
+  | "red"
+  | "orange"
+  | "slate"
   | "green"
   | "teal"
   | "indigo"
@@ -76,6 +83,38 @@ const PARTNER_META: Record<PartnerId, PartnerMeta> = {
     accent: "lime",
     gradient: "from-lime-500 to-green-600 shadow-lime-500/25",
     portalPath: "/tama",
+  },
+  krones: {
+    id: "krones",
+    name: "Krones",
+    short: "Krones",
+    accent: "indigo",
+    gradient: "from-indigo-500 to-blue-700 shadow-indigo-500/25",
+    portalPath: "/krones",
+  },
+  keter: {
+    id: "keter",
+    name: "Keter",
+    short: "Keter",
+    accent: "red",
+    gradient: "from-red-500 to-red-700 shadow-red-500/25",
+    portalPath: "/keter",
+  },
+  diehl: {
+    id: "diehl",
+    name: "Diehl Aviation",
+    short: "Diehl",
+    accent: "slate",
+    gradient: "from-slate-500 to-slate-800 shadow-slate-500/25",
+    portalPath: "/diehl",
+  },
+  detka: {
+    id: "detka",
+    name: "DETKA",
+    short: "DETKA",
+    accent: "orange",
+    gradient: "from-orange-500 to-red-600 shadow-orange-500/25",
+    portalPath: "/detka",
   },
   ibusz: {
     id: "ibusz",
@@ -145,6 +184,10 @@ export function resolvePartnerMeta(input: {
   if (inAny("SCHAEFFLER")) return refine("schaefflerdebrecen");
   if (inAny("IBUSZ")) return PARTNER_META.ibusz;
   if (inAny("TAMA")) return PARTNER_META.tama;
+  if (inAny("KRONES")) return PARTNER_META.krones;
+  if (inAny("KETER")) return PARTNER_META.keter;
+  if (inAny("DIEHL")) return PARTNER_META.diehl;
+  if (inAny("DETKA")) return PARTNER_META.detka;
   if (
     companyName.includes("NATIONAL INSTRUMENTS") ||
     /\bNI\b/.test(companyName) ||
@@ -159,6 +202,33 @@ export function resolvePartnerMeta(input: {
 
 export function getPartnerColorClasses(accent: PartnerAccent) {
   switch (accent) {
+    case "slate":
+      return {
+        bg: "bg-slate-200",
+        text: "text-slate-700",
+        border: "border-slate-400",
+        ring: "ring-slate-300",
+        dot: "bg-slate-600",
+        soft: "bg-slate-100",
+      };
+    case "orange":
+      return {
+        bg: "bg-orange-100",
+        text: "text-orange-700",
+        border: "border-orange-300",
+        ring: "ring-orange-200",
+        dot: "bg-orange-600",
+        soft: "bg-orange-50",
+      };
+    case "red":
+      return {
+        bg: "bg-red-100",
+        text: "text-red-700",
+        border: "border-red-300",
+        ring: "ring-red-200",
+        dot: "bg-red-600",
+        soft: "bg-red-50",
+      };
     case "blue":
       return {
         bg: "bg-blue-100",

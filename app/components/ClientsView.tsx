@@ -24,6 +24,10 @@ const partnerDescriptions: Record<string, string> = {
   schaefflermotion: "Schaeffler Motion munkatársi és delegációs foglalások saját partneres folyamattal.",
   schaefflerdebrecen: "Schaeffler Debrecen munkatársi és delegációs foglalások saját partneres folyamattal.",
   tama: "Dedikált partneroldal saját feltételrendszerrel és elkülönített foglalási nézettel.",
+  krones: "Krones céges transzferek és delegációs utak saját partneroldallal és elkülönített követéssel.",
+  keter: "Keter céges transzferek és delegációs utak saját partneroldallal és elkülönített követéssel.",
+  diehl: "Diehl Aviation céges transzferek és delegációs utak saját partneroldallal és elkülönített követéssel.",
+  detka: "DETKA céges transzferek és delegációs utak saját partneroldallal és elkülönített követéssel.",
   ibusz: "IBUSZ Hungary Kft. partnerfoglalások saját partneroldallal és elkülönített követéssel.",
   ni: "National Instruments partnerfoglalások központi diszpécseri integrációval.",
 };

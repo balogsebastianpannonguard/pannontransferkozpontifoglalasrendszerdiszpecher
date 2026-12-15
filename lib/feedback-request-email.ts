@@ -62,7 +62,7 @@ export function buildNiFeedbackRequestHtml(params: {
 </td></tr></table>
 <p style="margin:0 0 6px;font-size:12px;color:#9A9A9A;line-height:1.6;">${t.fallback}</p>
 <p style="margin:0 0 24px;font-size:12px;word-break:break-all;"><a href="${params.feedbackUrl}" style="color:#C9A962;">${params.feedbackUrl}</a></p>
-<p style="margin:0;font-size:13px;color:#7A7A7A;line-height:1.7;">${t.contact}<br>E-mail: <a href="mailto:balogh.sebastian@pannonguard.hu" style="color:#C9A962;">balogh.sebastian@pannonguard.hu</a><br>${t.phone}: +36 30 665 4135</p>
+
 </td></tr>
 <tr><td style="height:1px;background:#C9A962;"></td></tr>
 <tr><td style="background:#0B1A2A;border-radius:0 0 12px 12px;padding:24px 40px;text-align:center;">

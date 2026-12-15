@@ -6,6 +6,7 @@
 import { readAdditionalPassengers, readExtraPickups, type AdditionalPassenger, type ExtraPickup } from "./passengers";
 import { resolvePartnerMeta } from "./partner-meta";
 import { formatPrice } from "./currency";
+import { contactBlockHtml } from "./email-contact-footer";
 
 const FONT = "-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,Helvetica,Arial,sans-serif";
 const INK = "#0b1220";
@@ -319,26 +320,11 @@ function noteBox(title: string, text: string | undefined, compact = false): stri
   return `<div style="margin-top:${compact ? 10 : 14}px;padding:11px 14px;border-radius:12px;background:#fffbeb;border:1px solid #fde68a;">${label(title, "#b45309")}<div style="font-size:14px;line-height:20px;color:#451a03;margin-top:3px;">${escMultiline(t)}</div></div>`;
 }
 
-/** Technikai kapcsolattartó a sofőri levelek alján. Üres telefonszám / e-mail esetén az adott gomb kimarad. */
-const SUPPORT = {
-  name: "Balogh Sebastian",
-  phone: "+36 30 665 4135",
-  email: "balogh.sebastian@pannonguard.hu",
-};
 
 function supportBlock(): string {
-  const tel = SUPPORT.phone ? telHref(SUPPORT.phone) : "";
-  const btn = (href: string, text: string, dark: boolean) =>
-    `<a href="${esc(href)}" style="display:block;padding:10px 12px;border-radius:10px;background:${dark ? INK : "#ffffff"};border:1px solid ${dark ? INK : "#cbd5e1"};color:${dark ? "#ffffff" : INK};font-size:14px;line-height:19px;font-weight:700;text-align:center;text-decoration:none;">${text}</a>`;
-  const buttons = [
-    tel ? btn(tel, `&#9742;&nbsp; ${esc(SUPPORT.phone)}`, true) : "",
-    SUPPORT.email ? btn(`mailto:${SUPPORT.email}`, `<span style="font-size:13px;">${esc(SUPPORT.email)}</span>`, false) : "",
-  ].filter(Boolean);
-  return `<table role="presentation" cellpadding="0" cellspacing="0" border="0" width="100%" style="margin-top:12px;border:1px solid ${LINE};border-radius:12px;background:#ffffff;"><tr><td style="padding:12px 14px 14px;">
-    ${label("Technikai segítség")}
-    <div style="font-size:16px;line-height:22px;font-weight:700;color:${INK};margin-top:2px;">${esc(SUPPORT.name)}</div>
-    <div style="font-size:12px;line-height:17px;color:${MUTED};">Ha a sofőri felület vagy az értesítés nem működik, őt keresd.</div>
-    ${buttons.map((b) => `<div style="margin-top:8px;">${b}</div>`).join("")}
+  // Egységes kapcsolat: elöl a diszpécser (fuvarral kapcsolatban), utána a technikai segítség.
+  return `<table role="presentation" cellpadding="0" cellspacing="0" border="0" width="100%" style="margin-top:12px;border:1px solid ${LINE};border-radius:12px;background:#ffffff;"><tr><td style="padding:16px 14px;">
+    ${contactBlockHtml({ lang: "hu", accent: "#0B3D91", badgeBg: INK, badgeFg: "#ffffff", ink: INK, muted: MUTED, label: MUTED, line: LINE, font: FONT })}
   </td></tr></table>`;
 }
 

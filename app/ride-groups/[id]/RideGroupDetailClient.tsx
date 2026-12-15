@@ -37,6 +37,7 @@ import {
   RIDE_GROUP_KIND_HINT,
   RIDE_GROUP_KIND_LABEL,
   sumPricesByCurrency,
+  type DriverBatch,
   type ExternalConflict,
   type GroupWarning,
   type RideGroup,
@@ -94,6 +95,8 @@ interface View {
   sharedPriceState: SharedPriceState | null;
   sharedPriceSuggestion?: SharedPriceSuggestion | null;
   niPricing?: NiPriceRow[];
+  driverBatches?: DriverBatch[];
+  unassignedCodes?: string[];
 }
 
 interface ActionErrorData {
@@ -130,8 +133,8 @@ const HISTORY_LABEL: Record<string, string> = {
   member_assigned: "Külön kiosztva (egy út)",
   member_unassigned: "Egy út kiosztása visszavonva",
   member_price: "Egy út ára beírva",
-  member_driver_notified: "Külön kiküldve a sofőrnek",
-  member_passenger_notified: "Külön kiküldve az utasnak",
+  member_driver_notified: "Kiküldve a sofőrnek (egy út)",
+  member_passenger_notified: "Kiküldve az utasnak",
 };
 
 interface StopsDraft {
@@ -381,6 +384,8 @@ export default function RideGroupDetailClient({
           sharedPriceState: data.sharedPriceState || null,
           sharedPriceSuggestion: data.sharedPriceSuggestion || null,
           niPricing: data.niPricing || [],
+          driverBatches: data.driverBatches || [],
+          unassignedCodes: data.unassignedCodes || [],
         });
       }
       return data;
@@ -418,6 +423,8 @@ export default function RideGroupDetailClient({
         sharedPriceState: data.sharedPriceState || null,
         sharedPriceSuggestion: data.sharedPriceSuggestion || null,
         niPricing: data.niPricing || [],
+        driverBatches: data.driverBatches || [],
+        unassignedCodes: data.unassignedCodes || [],
       });
     }
   }, [groupId]);
@@ -479,7 +486,7 @@ export default function RideGroupDetailClient({
   const notAssignedToGroup = liveBookings.filter(
     (b) => !individualIds.has(String(b._id)) && (!group.driverId || b.assignedDriverId !== group.driverId)
   );
-  const groupStopCount = liveBookings.filter((b) => !individualIds.has(String(b._id))).length;
+  const groupDriverBatch = (view.driverBatches || []).find((d) => d.isGroupDriver) || null;
 
   function move(index: number, dir: -1 | 1) {
     const order = group.members.map((m) => m.bookingId);
@@ -626,34 +633,95 @@ export default function RideGroupDetailClient({
     }
   }
 
-  /** KÜLÖN kiküldés egy útról: a sofőrnek (csak erről az útról szóló e-mail) vagy az utasnak (véglegesítés). */
-  async function sendMember(b: Booking, target: "driver" | "passenger") {
+  const driverBatches = view.driverBatches || [];
+  const unassignedCodes = view.unassignedCodes || [];
+
+  /**
+   * Kiküldés EGY sofőrnek: a sofőr egyetlen e-mailt kap a fuvarban nála lévő ÖSSZES útról
+   * (5 utas egy sofőrnél = 1 e-mail). Ha már a mostani állapotot ismeri, csak megerősítésre küldjük újra.
+   */
+  async function sendToDriver(batch: DriverBatch) {
+    const codes = batch.bookingCodes.map((c) => `#${c}`).join(", ");
+    const what =
+      batch.bookingCodes.length > 1
+        ? `EGY e-mailt kap a nála lévő ${batch.bookingCodes.length} útról (${codes}), sorrendben`
+        : `egy e-mailt kap a nála lévő útról (${codes})`;
+    if (!window.confirm(`Kiküldöd ${batch.driverName} sofőrnek? ${what}. Az utasok nem kapnak értesítést.`)) return;
+    setBusy("dsend-" + batch.driverId);
+    try {
+      let data = await act({ action: "notify_driver", driverId: batch.driverId });
+      if (data?.driverSend?.unchanged) {
+        if (!window.confirm(`${batch.driverName} már megkapta ezt, és azóta semmi nem változott. Elküldöd neki még egyszer?`)) return;
+        data = await act({ action: "notify_driver", driverId: batch.driverId, force: true });
+      }
+      const res = data?.driverSend as { driverName: string; count: number; warning: string | null } | undefined;
+      toasts.push(
+        "success",
+        `Kiküldve: ${res?.driverName || batch.driverName}`,
+        (res?.count || 1) > 1 ? `Egy e-mail ment a nála lévő ${res?.count} útról.` : "Egy e-mail ment az útról."
+      );
+      if (res?.warning) toasts.push("info", "E-mail figyelmeztetés", res.warning);
+    } catch (err) {
+      toasts.push("error", "Kiküldés sikertelen", err instanceof Error ? err.message : undefined);
+    } finally {
+      setBusy(null);
+    }
+  }
+
+  /** Kiküldés MINDEN sofőrnek: sofőrönként egy e-mail; akinél nem változott semmi, nem kap újat. */
+  async function sendToAllDrivers() {
+    const lines = driverBatches.map((d) => `• ${d.driverName}: ${d.bookingCodes.length} út`).join("\n");
+    if (
+      !window.confirm(
+        `Kiküldöd a fuvart minden sofőrnek? Sofőrönként EGY e-mail megy a nála lévő utakról:\n${lines}${
+          unassignedCodes.length > 0 ? `\n\nSofőr nélkül marad (nem megy ki): ${unassignedCodes.map((c) => `#${c}`).join(", ")}` : ""
+        }\n\nAki már a mostani állapotot ismeri, nem kap újabb levelet. Az utasok nem kapnak értesítést.`
+      )
+    )
+      return;
+    setBusy("notify-all");
+    try {
+      const data = await act({ action: "notify_all" });
+      const results = (data?.driverSendAll?.results || []) as { driverName: string; count: number; unchanged: boolean; warning: string | null }[];
+      const sent = results.filter((r) => !r.unchanged);
+      const skipped = results.filter((r) => r.unchanged);
+      toasts.push(
+        "success",
+        sent.length > 0 ? `${sent.length} sofőrnek kiküldve` : "Nem kellett újat küldeni",
+        [
+          sent.length > 0 ? sent.map((r) => `${r.driverName}: ${r.count} út egy e-mailben`).join("; ") : "",
+          skipped.length > 0 ? `Változatlan, nem kapott újat: ${skipped.map((r) => r.driverName).join(", ")}` : "",
+        ]
+          .filter(Boolean)
+          .join(". ")
+      );
+      for (const r of results) if (r.warning) toasts.push("info", "E-mail figyelmeztetés", r.warning);
+    } catch (err) {
+      toasts.push("error", "Kiküldés sikertelen", err instanceof Error ? err.message : undefined);
+    } finally {
+      setBusy(null);
+    }
+  }
+
+  /** Véglegesítés egy utasnak (az utasok mindig a saját útjukról kapnak e-mailt). */
+  async function sendToPassenger(b: Booking) {
     const id = String(b._id);
-    const question =
-      target === "driver"
-        ? `Kiküldöd KÜLÖN a(z) #${b.bookingCode} utat ${b.assignedDriverName || "a sofőrnek"}${
-            b.assignedVehicleName ? ` (${b.assignedVehicleName})` : ""
-          }? Csak erről az egy útról kap e-mailt. Az utas nem kap értesítést.`
-        : b.travelerEmail
-          ? `Kiküldöd a véglegesítést az utasnak (#${b.bookingCode}, ${b.travelerName} – ${b.travelerEmail})? Az e-mailben a sofőr, az autó és az ár is szerepel.`
-          : `A(z) #${b.bookingCode} utashoz nincs e-mail cím, ezért e-mail nem megy ki – csak a foglalás lesz „Értesítve” állapotú. Folytatod?`;
+    const question = b.travelerEmail
+      ? `Kiküldöd a véglegesítést az utasnak (#${b.bookingCode}, ${b.travelerName} – ${b.travelerEmail})? Az e-mailben a sofőr, az autó és az ár is szerepel.`
+      : `A(z) #${b.bookingCode} utashoz nincs e-mail cím, ezért e-mail nem megy ki – csak a foglalás lesz „Értesítve” állapotú. Folytatod?`;
     if (!window.confirm(question)) return;
-    setBusy((target === "driver" ? "msend-" : "mpass-") + id);
+    setBusy("mpass-" + id);
     try {
       const res = await fetch(`/api/bookings/${id}/finalize`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         credentials: "include",
-        body: JSON.stringify({ withDriver: target === "driver", separate: true }),
+        body: JSON.stringify({ withDriver: false, separate: true }),
       });
       const data = await res.json().catch(() => ({}));
       if (!res.ok) throw new Error(data?.error || "A kiküldés nem sikerült.");
       await refresh();
-      toasts.push(
-        "success",
-        target === "driver" ? `#${b.bookingCode} külön kiküldve a sofőrnek` : `#${b.bookingCode} kiküldve az utasnak`,
-        target === "driver" ? `${b.assignedDriverName || "A sofőr"} csak erről az útról kapott értesítést.` : b.travelerEmail || undefined
-      );
+      toasts.push("success", `#${b.bookingCode} kiküldve az utasnak`, b.travelerEmail || undefined);
       if (data?.warning) toasts.push("info", "E-mail figyelmeztetés", data.warning);
     } catch (err) {
       toasts.push("error", "Kiküldés sikertelen", err instanceof Error ? err.message : undefined);
@@ -675,7 +743,9 @@ export default function RideGroupDetailClient({
     if (
       !window.confirm(
         `Kiküldöd a közös fuvart ${group.driverName || "a sofőrnek"}? Egy összesítő e-mailt kap ${
-          individualIds.size > 0 ? `a csoport sofőrjénél lévő ${groupStopCount} úttal (a külön kiosztott utak nélkül)` : "az összes úttal"
+          groupDriverBatch && groupDriverBatch.bookingCodes.length < liveBookings.length
+            ? `a nála lévő ${groupDriverBatch.bookingCodes.length} úttal (a más sofőrhöz kiosztott utak nélkül)`
+            : "az összes úttal"
         }, sorrendben. Az utasok nem kapnak értesítést.`
       )
     )
@@ -999,11 +1069,15 @@ export default function RideGroupDetailClient({
                           individual={!!m.individual}
                           locked={busy !== null}
                           saving={busy === "member-" + id}
-                          sendingDriver={busy === "msend-" + id}
+                          sendingDriver={!!b.assignedDriverId && busy === "dsend-" + b.assignedDriverId}
                           sendingPassenger={busy === "mpass-" + id}
+                          driverTripCount={driverBatches.find((d) => d.driverId === b.assignedDriverId)?.bookingCodes.length || 1}
                           onSave={(d) => saveMember(b, d)}
-                          onSendDriver={() => void sendMember(b, "driver")}
-                          onSendPassenger={() => void sendMember(b, "passenger")}
+                          onSendDriver={() => {
+                            const batch = driverBatches.find((d) => d.driverId === b.assignedDriverId);
+                            if (batch) void sendToDriver(batch);
+                          }}
+                          onSendPassenger={() => void sendToPassenger(b)}
                         />
 
                         {mismatch && (
@@ -1203,10 +1277,60 @@ export default function RideGroupDetailClient({
                 {busy === "notify" ? <Loader2 className="h-4 w-4 animate-spin" /> : <Send className="h-4 w-4" />}
                 {group.driverNotifiedAt ? "Újraküldés a sofőrnek" : "Kiküldés sofőrnek"}
               </button>
+              {(driverBatches.length > 1 || (driverBatches.length > 0 && !group.driverId) || unassignedCodes.length > 0) && (
+                <div className="mt-4 border-t border-slate-100 pt-4">
+                  <div className="mb-2 text-[11px] font-black uppercase tracking-wider text-slate-500">Sofőrönként – mindenki 1 e-mailt kap</div>
+                  <ul className="space-y-2">
+                    {driverBatches.map((d) => (
+                      <li key={d.driverId} className="rounded-xl border border-slate-200 bg-slate-50/70 p-2.5">
+                        <div className="flex items-start justify-between gap-2">
+                          <div className="min-w-0">
+                            <div className="truncate text-[13px] font-black text-slate-900">{d.driverName}</div>
+                            <div className="text-[11.5px] font-semibold text-slate-500">
+                              {d.vehicleNames.join(", ") || "nincs autó"} · {d.bookingCodes.length} út egy e-mailben
+                            </div>
+                            <div
+                              className={`mt-0.5 text-[11px] font-bold ${
+                                d.state === "sent" ? "text-emerald-700" : d.state === "changed" ? "text-amber-700" : "text-slate-500"
+                              }`}
+                            >
+                              {d.state === "sent"
+                                ? `Kiküldve${d.lastSentAt ? `: ${formatTs(d.lastSentAt)}` : ""}`
+                                : d.state === "changed"
+                                  ? `Változott a kiküldés óta${d.lastSentAt ? ` (${formatTs(d.lastSentAt)})` : ""} – küldd újra`
+                                  : "Még nem ment ki"}
+                            </div>
+                          </div>
+                          <button
+                            onClick={() => void sendToDriver(d)}
+                            disabled={busy !== null}
+                            className={`${secondaryBtn} shrink-0 px-2.5 py-1.5`}
+                            title={`${d.driverName} egy e-mailt kap a nála lévő ${d.bookingCodes.length} útról`}
+                          >
+                            {busy === "dsend-" + d.driverId ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Send className="h-3.5 w-3.5" />}
+                            {d.state === "not_sent" ? "Küldés" : "Újra"}
+                          </button>
+                        </div>
+                      </li>
+                    ))}
+                  </ul>
+                  {unassignedCodes.length > 0 && (
+                    <div className="mt-2 rounded-xl border border-amber-200 bg-amber-50 px-3 py-2 text-[12px] font-bold text-amber-800">
+                      Sofőr nélkül: {unassignedCodes.map((c) => `#${c}`).join(", ")} – ezek nem mennek ki senkinek.
+                    </div>
+                  )}
+                  {driverBatches.length > 0 && (
+                    <button onClick={() => void sendToAllDrivers()} disabled={busy !== null} className={`${primaryBtn} mt-3 w-full py-3`}>
+                      {busy === "notify-all" ? <Loader2 className="h-4 w-4 animate-spin" /> : <Send className="h-4 w-4" />}
+                      Kiküldés minden sofőrnek ({driverBatches.length})
+                    </button>
+                  )}
+                </div>
+              )}
               <p className="mt-2 text-[11.5px] font-medium leading-snug text-slate-400">
-                A sofőr egy összesítő e-mailt kap a teljes fuvarról, az utak pedig egyenként megjelennek a sofőri felületén. Az utasok értesítése
-                foglalásonként, a foglalás oldalán történik. Ha utanként más a sofőr, az autó vagy az ár, az utak soránál külön is beállíthatod
-                és külön ki is küldheted őket{individualIds.size > 0 ? ` – most ${individualIds.size} út megy külön, ezek az összesítőből kimaradnak` : ""}.
+                Egy sofőr mindig egyetlen e-mailt kap a fuvarban nála lévő összes útról (5 utas egy autóban = 1 e-mail), az utak pedig egyenként
+                megjelennek a sofőri felületén. Ha az utak több sofőr között oszlanak meg, mindegyik sofőr csak a saját útjairól kap egy levelet.
+                Az utasok mindig a saját útjukról kapnak értesítést.
               </p>
             </section>
           )}

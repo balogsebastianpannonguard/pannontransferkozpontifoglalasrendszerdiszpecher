@@ -12,7 +12,9 @@ import {
   evaluateGroup,
   getRideGroup,
   getRideGroupView,
+  notifyAllGroupDrivers,
   notifyGroupDriver,
+  notifyGroupDriverBatch,
   previewSharedPrice,
   removeMember,
   reorderMembers,
@@ -67,11 +69,13 @@ type ActionBody = {
   mode?: unknown;
   amounts?: unknown;
   price?: unknown;
+  force?: boolean;
 };
 
 /**
  * Műveletek egy közös fuvaron (action):
  *  member_assign (sofőr + autó EGY útra), member_price (EGY út ára),
+ *  notify_driver (EGY sofőrnek egy e-mail a nála lévő utakról), notify_all (minden sofőrnek, sofőrönként egy e-mail),
  *  add, remove, reorder, time, stops (további felvételi pontok és idejük), note, kind, assign, evaluate, notify, dissolve,
  *  price_preview (közös ár előnézet, nem ment), price_apply (közös ár beírása), price_disable (kikapcsolás).
  * Minden sikeres művelet után a friss teljes nézetet adja vissza.
@@ -155,6 +159,14 @@ export async function POST(request: NextRequest, { params }: { params: Promise<{
       case "notify": {
         const res = await notifyGroupDriver(id, actor);
         extra.warning = res.warning;
+        break;
+      }
+      case "notify_driver": {
+        extra.driverSend = await notifyGroupDriverBatch(id, { driverId: body.driverId, bookingId: body.bookingId, force: body.force === true }, actor);
+        break;
+      }
+      case "notify_all": {
+        extra.driverSendAll = await notifyAllGroupDrivers(id, actor);
         break;
       }
       case "dissolve":

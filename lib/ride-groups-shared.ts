@@ -73,6 +73,11 @@ export interface RideGroup {
   driverNotifiedDriverId?: string;
   /** Az utolsó összesítő tartalmának lenyomata – csak akkor megy új e-mail, ha ez változott. */
   driverNotifiedFingerprint?: string;
+  /**
+   * Sofőrönkénti kiküldések (ha a fuvar útjai több sofőr között oszlanak meg): sofőr-azonosító → utolsó kiküldés.
+   * Egy sofőr mindig EGY e-mailt kap a fuvarban nála lévő összes útról.
+   */
+  driverSends?: Record<string, RideGroupDriverSend>;
   createdBy: string;
   createdByName?: string;
   createdAt: number;
@@ -82,6 +87,30 @@ export interface RideGroup {
   /** Közös ár (kapcsolható): a teljes fuvar ára, szétosztva a foglalásokra. */
   sharedPrice?: RideGroupSharedPrice;
   history: RideGroupHistoryEntry[];
+}
+
+export interface RideGroupDriverSend {
+  at: number;
+  by: string;
+  /** A kiküldött tartalom lenyomata – csak akkor megy új e-mail, ha ez változott (vagy a diszpécser kéri). */
+  fingerprint: string;
+  /** Hány út volt a levélben. */
+  count: number;
+}
+
+/** Egy sofőr „csomagja" a közös fuvarban: a nála lévő utak, amelyekről EGY e-mailt kap. */
+export interface DriverBatch {
+  driverId: string;
+  driverName: string;
+  vehicleNames: string[];
+  bookingIds: string[];
+  bookingCodes: string[];
+  /** A csoport sofőrje-e (a régi, csoportos kiosztás szerinti). */
+  isGroupDriver: boolean;
+  lastSentAt?: number;
+  lastSentBy?: string;
+  /** not_sent: még nem ment ki; changed: kiküldés óta változott; sent: a sofőr a mostani állapotot ismeri. */
+  state: "not_sent" | "changed" | "sent";
 }
 
 /** A közös ár szétosztásának módja. */

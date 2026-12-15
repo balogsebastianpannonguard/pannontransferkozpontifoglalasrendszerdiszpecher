@@ -41,7 +41,8 @@ const fieldClass =
 const smallLabel = "mb-1 block text-[9.5px] font-black uppercase tracking-wider text-slate-500";
 
 /**
- * Egy út SAJÁT sofőrje, autója és ára a közös fuvaron belül, külön kiküldéssel.
+ * Egy út SAJÁT sofőrje, autója és ára a közös fuvaron belül. A kiküldés sofőrönként történik:
+ * egy sofőr mindig egyetlen e-mailt kap a fuvarban nála lévő összes útról.
  * A csoportos kiosztás, a közös ár és az összesítő kiküldés ettől függetlenül ugyanúgy működik.
  */
 export default function MemberOwnPanel({
@@ -54,6 +55,7 @@ export default function MemberOwnPanel({
   saving,
   sendingDriver,
   sendingPassenger,
+  driverTripCount,
   onSave,
   onSendDriver,
   onSendPassenger,
@@ -68,6 +70,8 @@ export default function MemberOwnPanel({
   saving: boolean;
   sendingDriver: boolean;
   sendingPassenger: boolean;
+  /** Hány útja van ennek az útnak a sofőrjénél a fuvarban – ezekről EGY e-mailt kap. */
+  driverTripCount: number;
   onSave: (draft: MemberOwnDraft) => Promise<boolean>;
   onSendDriver: () => void;
   onSendPassenger: () => void;
@@ -221,12 +225,15 @@ export default function MemberOwnPanel({
                   ? "Előbb mentsd a módosítást"
                   : !booking.assignedDriverId
                     ? "Előbb rendelj sofőrt és autót ehhez az úthoz"
-                    : "Csak erről az útról megy e-mail a sofőrnek"
+                    : driverTripCount > 1
+                      ? `${booking.assignedDriverName || "A sofőr"} EGY e-mailt kap a nála lévő ${driverTripCount} útról`
+                      : "A sofőr egy e-mailt kap erről az útról"
               }
               className={`${primaryBtn} px-3 py-2`}
             >
               {sendingDriver ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Send className="h-3.5 w-3.5" />}
-              {booking.driverNotified ? "Újraküldés külön a sofőrnek" : "Kiküldés külön a sofőrnek"}
+              {booking.driverNotified ? "Újraküldés a sofőrnek" : "Kiküldés a sofőrnek"}
+              {driverTripCount > 1 ? ` (${driverTripCount} út, 1 e-mail)` : ""}
             </button>
             <button
               type="button"

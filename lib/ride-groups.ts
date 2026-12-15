@@ -27,7 +27,7 @@ import { getDriversCollection } from "./drivers";
 import { getVehicleCollection } from "./vehicles";
 import { tripsOverlap } from "./assignment-conflicts";
 import { sendEmail } from "./nodemailer";
-import { buildDriverRideGroupEmail } from "./email-templates";
+import { buildDriverAssignmentEmail, buildDriverRideGroupEmail } from "./email-templates";
 import { driverEmailPartner } from "./driver-email";
 import { normalizePickupTime, readAdditionalPassengers, readExtraPickups, type AdditionalPassenger } from "./passengers";
 import { checkDispatcherPriceRange, requestPriceApproval, withdrawPriceApproval, type PriceRange } from "./booking-price";
@@ -49,6 +49,7 @@ import {
   type SharedPriceMode,
   type SharedPriceSuggestion,
   type SharedPriceShare,
+  type DriverBatch,
   type ExternalConflict,
   type GroupWarning,
   type RideGroup,
@@ -1055,6 +1056,13 @@ export async function assignMember(
 
   await assignBooking(bookingId, { driverId, driverName: driver.name, vehicleId, vehicleName: vehicle.name }, actor.email);
   await markBookingTouchedByDispatcher(bookingId);
+  // Új sofőrhöz került az út: ő még nem kapott róla értesítést (a korábbi sofőrnek szóló kiküldés rá nem érvényes).
+  if (booking.assignedDriverId && booking.assignedDriverId !== driverId && booking.driverNotified) {
+    await (await getBookingsCollection()).updateOne(
+      { _id: new ObjectId(bookingId) } as any,
+      { $set: { driverNotified: false, driverAcknowledged: false } } as any
+    );
+  }
   const ackText =
     hasBlockingWarnings(warnings) && input.acknowledgeWarnings
       ? ` – figyelmeztetések ellenére, vállalta: ${actorName(actor)} (${warnings
@@ -1179,14 +1187,17 @@ export async function notifyGroupDriver(
   const group = await requireActiveGroup(groupId);
   if (!group.driverId) throw new RideGroupError(400, "Előbb rendelj sofőrt és autót a közös fuvarhoz.");
   const bookings = await loadGroupBookings(group);
-  // A külön (utanként) kiosztott utak nem kerülnek az összesítőbe – azok külön mennek ki a saját sofőrjüknek.
+  // A más sofőrhöz KÜLÖN kiosztott utak nem kerülnek ebbe az összesítőbe – azokról a saját sofőrjük kap egy e-mailt.
   const individualIds = new Set(individualMemberIds(group));
-  const live = bookings.filter((b): b is Booking => !!b && b.status !== "cancelled" && !individualIds.has(String(b._id)));
+  const live = bookings.filter(
+    (b): b is Booking =>
+      !!b && b.status !== "cancelled" && !(individualIds.has(String(b._id)) && b.assignedDriverId !== group.driverId)
+  );
   if (live.length === 0) {
     throw new RideGroupError(
       400,
       individualIds.size > 0
-        ? "Minden út külön van kiosztva – ezeket utanként, a saját soruknál küldd ki."
+        ? "A csoport sofőrjénél nincs út – a külön kiosztott utakat a „Kiküldés minden sofőrnek” gombbal küldd ki."
         : "Nincs kiküldhető út a közös fuvarban."
     );
   }
@@ -1263,6 +1274,15 @@ export async function notifyGroupDriver(
       driverNotifiedBy: actorName(actor),
       driverNotifiedDriverId: group.driverId,
       driverNotifiedFingerprint: driverSummaryFingerprint(group, live, group.driverId!),
+      driverSends: {
+        ...(group.driverSends || {}),
+        [group.driverId!]: {
+          at: Date.now(),
+          by: actorName(actor),
+          fingerprint: driverSummaryFingerprint(group, live, group.driverId!),
+          count: live.length,
+        },
+      },
     },
     historyEntry("driver_notified", actor, `Kiküldve: ${driver?.name || group.driverName || "sofőr"}${warning ? ` – ${warning}` : ""}`)
   );
@@ -1328,98 +1348,285 @@ export async function notifyDriverForGroupedBooking(
   const group = await getRideGroup(groupId);
   if (!group || group.status !== "active") return null;
 
-  // Külön kiosztott út: nem része az összesítőnek, a szokásos (egy útról szóló) e-mail megy róla.
-  const individualIds = new Set(individualMemberIds(group));
-  if (individualIds.has(bookingId)) return null;
-
   const bookings = await loadGroupBookings(group);
   const driverId = booking.assignedDriverId;
-  const mine = bookings.filter(
-    (b): b is Booking => !!b && b.status !== "cancelled" && b.assignedDriverId === driverId && !individualIds.has(String(b._id))
-  );
+  const mine = bookings.filter((b): b is Booking => !!b && b.status !== "cancelled" && b.assignedDriverId === driverId);
   if (mine.length < 2) return null;
 
-  const lastNotify = group.driverNotifiedAt || 0;
-  const fingerprint = driverSummaryFingerprint(group, mine, driverId);
-  if (lastNotify > 0 && group.driverNotifiedFingerprint === fingerprint) {
+  const res = await sendDriverBatch(group, bookings, driverId, actor, { force: false, origin: `a #${booking.bookingCode} oldaláról` });
+  if (res.unchanged) {
     return {
       sent: false,
       message: `A ${group.groupCode} közös fuvar összesítője már kiment ${booking.assignedDriverName || "a sofőrnek"}, és azóta nem változott – ez az út is benne van. Nem küldtem újabb e-mailt.`,
       warning: null,
     };
   }
+  return {
+    sent: !res.warning,
+    message: `${res.driverName} egyetlen összesítő e-mailt kapott a ${group.groupCode} közös fuvar ${res.count} útjáról.`,
+    warning: res.warning,
+  };
+}
 
-  const badTime = mine.filter((b) => !/^([01]\d|2[0-3]):([0-5]\d)$/.test((b.pickupTime || "").trim()));
+/** Egy sofőr utolsó kiküldése a fuvarban (a régi, csoportszintű mezőkből is kiolvasva). */
+function lastDriverSend(group: RideGroup, driverId: string): { at: number; by?: string; fingerprint?: string } | null {
+  const own = group.driverSends?.[driverId];
+  const legacy =
+    group.driverNotifiedAt && (group.driverNotifiedDriverId || group.driverId) === driverId
+      ? { at: group.driverNotifiedAt, by: group.driverNotifiedBy, fingerprint: group.driverNotifiedFingerprint }
+      : null;
+  if (own && legacy) return own.at >= legacy.at ? own : legacy;
+  return own || legacy;
+}
+
+/**
+ * A fuvar útjai SOFŐRÖNKÉNT csoportosítva (a tagok sorrendjében): egy sofőr mindig EGY e-mailt kap a nála lévő
+ * összes útról – akkor is, ha az utak külön (utanként) lettek kiosztva.
+ */
+export function driverBatchesOf(group: RideGroup, bookings: (Booking | null)[]): { batches: DriverBatch[]; unassigned: Booking[] } {
+  const live = bookings.filter((b): b is Booking => !!b && b.status !== "cancelled");
+  const byDriver = new Map<string, Booking[]>();
+  const unassigned: Booking[] = [];
+  for (const b of live) {
+    if (!b.assignedDriverId) {
+      if (b.status !== "completed") unassigned.push(b);
+      continue;
+    }
+    const list = byDriver.get(b.assignedDriverId) || [];
+    list.push(b);
+    byDriver.set(b.assignedDriverId, list);
+  }
+  const batches: DriverBatch[] = [];
+  for (const [driverId, stops] of byDriver) {
+    const last = lastDriverSend(group, driverId);
+    const allFlagged = stops.every((b) => b.driverNotified);
+    let state: DriverBatch["state"] = "not_sent";
+    if (last) {
+      state = last.fingerprint
+        ? last.fingerprint === driverSummaryFingerprint(group, stops, driverId) && allFlagged
+          ? "sent"
+          : "changed"
+        : allFlagged
+          ? "sent"
+          : "changed";
+    } else if (allFlagged) {
+      // A foglalás(ok) oldaláról egyenként már kiküldték.
+      state = "sent";
+    }
+    batches.push({
+      driverId,
+      driverName: stops[0].assignedDriverName || "Sofőr",
+      vehicleNames: Array.from(new Set(stops.map((b) => b.assignedVehicleName || "").filter(Boolean))),
+      bookingIds: stops.map((b) => String(b._id)),
+      bookingCodes: stops.map((b) => b.bookingCode),
+      isGroupDriver: !!group.driverId && group.driverId === driverId,
+      ...(last ? { lastSentAt: last.at, lastSentBy: last.by } : {}),
+      state,
+    });
+  }
+  return { batches, unassigned };
+}
+
+interface DriverBatchResult {
+  driverId: string;
+  driverName: string;
+  count: number;
+  bookingCodes: string[];
+  /** Nem ment új e-mail, mert a sofőr már a mostani állapotot ismeri. */
+  unchanged: boolean;
+  warning: string | null;
+  group: RideGroup;
+}
+
+/**
+ * EGY e-mail egy sofőrnek a fuvarban nála lévő ÖSSZES útról (1 útnál a szokásos egy-utas levél, többnél összesítő).
+ * Minden érintett út "kiküldött" állapotba kerül. Ha a sofőr már a mostani állapotot ismeri, force nélkül nem megy új levél.
+ */
+async function sendDriverBatch(
+  group: RideGroup,
+  bookings: (Booking | null)[],
+  driverId: string,
+  actor: Actor,
+  options: { force?: boolean; origin?: string } = {}
+): Promise<DriverBatchResult> {
+  const stops = bookings.filter((b): b is Booking => !!b && b.status !== "cancelled" && b.assignedDriverId === driverId);
+  if (stops.length === 0) throw new RideGroupError(400, "Ennél a sofőrnél nincs kiküldhető út a közös fuvarban.");
+  const badTime = stops.filter((b) => !/^([01]\d|2[0-3]):([0-5]\d)$/.test((b.pickupTime || "").trim()));
   if (badTime.length > 0) {
     throw new RideGroupError(
       400,
-      `A közös fuvar összesítőjéhez minden útnak érvényes felvételi idő kell: ${badTime.map((b) => `#${b.bookingCode}`).join(", ")}.`
+      `A kiküldéshez minden útnak érvényes felvételi idő kell: ${badTime.map((b) => `#${b.bookingCode}`).join(", ")}. Add meg ÓÓ:PP formában.`
     );
   }
+  const { driver } = await loadResources(driverId, undefined);
+  const driverName = driver?.name || stops[0].assignedDriverName || "A sofőr";
+  const bookingCodes = stops.map((b) => b.bookingCode);
+  const fingerprint = driverSummaryFingerprint(group, stops, driverId);
+  const last = lastDriverSend(group, driverId);
+  if (!options.force && last?.fingerprint === fingerprint && stops.every((b) => b.driverNotified)) {
+    return { driverId, driverName, count: stops.length, bookingCodes, unchanged: true, warning: null, group };
+  }
 
-  for (const b of mine) {
+  for (const b of stops) {
     const newStatus: Booking["status"] = ["confirmed", "in-progress", "completed", "cancelled"].includes(b.status) ? b.status : "modified";
     await updateBooking(
       String(b._id),
       { status: newStatus, driverNotified: true, driverAcknowledged: false },
       actorName(actor),
-      `Kiküldve a sofőrnek a közös fuvar összesítőjével (${group.groupCode})`
+      stops.length > 1
+        ? `Kiküldve a sofőrnek a közös fuvar összesítőjével (${group.groupCode})`
+        : `Kiküldve a sofőrnek (közös fuvar: ${group.groupCode})`
     );
   }
 
-  const { driver } = await loadResources(driverId, undefined);
+  const vehicleNames = Array.from(new Set(stops.map((b) => b.assignedVehicleName || "").filter(Boolean)));
   let warning: string | null = null;
-  if (!driver?.email) {
-    warning = "A sofőrhöz nincs e-mail cím beállítva, ezért az összesítő e-mail nem küldhető ki.";
-  } else {
-    const html = buildDriverRideGroupEmail({
-      groupCode: group.groupCode,
-      kind: group.kind,
-      driverName: driver.name,
-      vehicleName: booking.assignedVehicleName || group.vehicleName,
-      note: group.note,
-      stops: mine.map((b) => ({
+  // Sofőr appos (teszt) fuvar: a sofőr az appban kap értesítést, e-mail nem megy róla (mint az egyedi kiküldésnél).
+  const mailStops = stops.filter((b) => b.isTest !== true);
+  if (mailStops.length === 0) {
+    // nincs e-mail
+  } else if (!driver?.email) {
+    warning = `${driverName}: nincs e-mail cím beállítva, ezért az e-mail nem küldhető ki.`;
+  } else if (mailStops.length === 1) {
+    const b = mailStops[0];
+    const res = await sendEmail({
+      to: driver.email,
+      subject: `${last ? "Frissítve · " : ""}Új fuvar érkezett · #${b.bookingCode} · Pannon Transfer`,
+      html: buildDriverAssignmentEmail({
         bookingCode: b.bookingCode,
+        driverName: driver.name,
         travelerName: b.travelerName,
         travelerPhone: b.travelerPhone,
         companyName: b.companyName,
         partner: driverEmailPartner(b),
         payment: { paymentMethod: b.paymentMethod, price: b.price, priceCurrency: b.priceCurrency, transferType: b.transferType },
         pickupDate: b.pickupDate,
-        pickupTime: b.pickupTime,
+        pickupTime: (b.pickupTime || "").trim(),
         fromAddress: b.fromAddress,
         toAddress: b.toAddress,
+        toType: b.toType,
         flightNumber: b.flightNumber,
         travelers: b.travelers,
         luggage: b.luggage,
+        assignedVehicleName: b.assignedVehicleName,
         comment: b.comment,
         additionalPassengers: b.additionalPassengers,
         extraPickups: b.extraPickups,
-      })),
+        rideGroup: { code: group.groupCode, kind: group.kind, order: b.rideGroupOrder, size: b.rideGroupSize },
+      }),
     });
+    if (!res.success) warning = `${driverName}: a sofőri e-mail kiküldése nem sikerült.`;
+  } else {
     const res = await sendEmail({
       to: driver.email,
-      subject: `${lastNotify > 0 ? "Frissítve · " : ""}Közös fuvar · ${group.groupCode} · ${mine.length} út · Pannon Transfer`,
-      html,
+      subject: `${last ? "Frissítve · " : ""}Közös fuvar · ${group.groupCode} · ${mailStops.length} út · Pannon Transfer`,
+      html: buildDriverRideGroupEmail({
+        groupCode: group.groupCode,
+        kind: group.kind,
+        driverName: driver.name,
+        vehicleName: vehicleNames.join(", ") || group.vehicleName,
+        note: group.note,
+        stops: mailStops.map((b) => ({
+          bookingCode: b.bookingCode,
+          travelerName: b.travelerName,
+          travelerPhone: b.travelerPhone,
+          companyName: b.companyName,
+          partner: driverEmailPartner(b),
+          payment: { paymentMethod: b.paymentMethod, price: b.price, priceCurrency: b.priceCurrency, transferType: b.transferType },
+          pickupDate: b.pickupDate,
+          pickupTime: b.pickupTime,
+          fromAddress: b.fromAddress,
+          toAddress: b.toAddress,
+          flightNumber: b.flightNumber,
+          travelers: b.travelers,
+          luggage: b.luggage,
+          comment: b.comment,
+          additionalPassengers: b.additionalPassengers,
+          extraPickups: b.extraPickups,
+        })),
+      }),
       kind: "driver_ride_group",
     });
-    if (!res.success) warning = "A sofőrnek szóló összesítő e-mail kiküldése nem sikerült.";
+    if (!res.success) warning = `${driverName}: a sofőrnek szóló összesítő e-mail kiküldése nem sikerült.`;
   }
 
-  await saveGroup(
+  const now = Date.now();
+  const isGroupDriver = !!group.driverId && group.driverId === driverId;
+  const updated = await saveGroup(
     group,
-    { driverNotifiedAt: Date.now(), driverNotifiedBy: actorName(actor), driverNotifiedDriverId: driverId, driverNotifiedFingerprint: fingerprint },
+    {
+      driverSends: { ...(group.driverSends || {}), [driverId]: { at: now, by: actorName(actor), fingerprint, count: stops.length } },
+      // A csoport sofőrjénél a régi, csoportszintű mezők is frissülnek (ebből dolgozik a „kiküldés óta változott" jelzés).
+      ...(isGroupDriver
+        ? { driverNotifiedAt: now, driverNotifiedBy: actorName(actor), driverNotifiedDriverId: driverId, driverNotifiedFingerprint: fingerprint }
+        : {}),
+    },
     historyEntry(
       "driver_notified",
       actor,
-      `Kiküldve (a #${booking.bookingCode} oldaláról): ${driver?.name || booking.assignedDriverName || "sofőr"}, ${mine.length} út egy e-mailben${warning ? ` – ${warning}` : ""}`
+      `Kiküldve${options.origin ? ` (${options.origin})` : ""}: ${driverName}, ${stops.length} út egy e-mailben (${bookingCodes
+        .map((c) => `#${c}`)
+        .join(", ")})${warning ? ` – ${warning}` : ""}`
     )
   );
-  return {
-    sent: !warning,
-    message: `${driver?.name || "A sofőr"} egyetlen összesítő e-mailt kapott a ${group.groupCode} közös fuvar ${mine.length} útjáról.`,
-    warning,
-  };
+  await Promise.all(
+    stops.map((b) =>
+      createAuditLog({
+        timestamp: now,
+        action: "booking.status_changed",
+        actor: actorName(actor),
+        targetType: "booking",
+        targetId: String(b._id),
+        details: { from: b.status, message: `Kiküldve a sofőrnek a közös fuvarral (${group.groupCode}).` },
+      }).catch(() => {})
+    )
+  );
+  return { driverId, driverName, count: stops.length, bookingCodes, unchanged: false, warning, group: updated };
+}
+
+/**
+ * Kiküldés EGY sofőrnek a közös fuvar oldaláról (az út soráról vagy a sofőr soráról): a sofőr egyetlen e-mailt kap
+ * a fuvarban nála lévő összes útról. Ha már a mostani állapotot ismeri, force nélkül csak jelezzük (unchanged).
+ */
+export async function notifyGroupDriverBatch(
+  groupId: string,
+  input: { driverId?: string; bookingId?: string; force?: boolean },
+  actor: Actor
+): Promise<Omit<DriverBatchResult, "group">> {
+  const group = await requireActiveGroup(groupId);
+  const bookings = await loadGroupBookings(group);
+  let driverId = (input.driverId || "").trim();
+  if (!driverId && input.bookingId) {
+    const b = bookings.find((x) => x && String(x._id) === input.bookingId);
+    if (!b) throw new RideGroupError(404, "Ez a foglalás nincs ebben a közös fuvarban.");
+    if (!b.assignedDriverId) throw new RideGroupError(400, `Előbb rendelj sofőrt és autót a(z) #${b.bookingCode} úthoz.`);
+    driverId = b.assignedDriverId;
+  }
+  if (!driverId) throw new RideGroupError(400, "Nincs megadva, melyik sofőrnek menjen a kiküldés.");
+  const { group: _g, ...res } = await sendDriverBatch(group, bookings, driverId, actor, { force: input.force === true });
+  void _g;
+  return res;
+}
+
+/**
+ * Kiküldés MINDEN sofőrnek: sofőrönként EGY e-mail a nála lévő utakról. Akinél a kiküldés óta semmi nem változott,
+ * az nem kap újabb levelet.
+ */
+export async function notifyAllGroupDrivers(
+  groupId: string,
+  actor: Actor
+): Promise<{ results: Omit<DriverBatchResult, "group">[]; unassignedCodes: string[] }> {
+  let group = await requireActiveGroup(groupId);
+  const bookings = await loadGroupBookings(group);
+  const { batches, unassigned } = driverBatchesOf(group, bookings);
+  if (batches.length === 0) throw new RideGroupError(400, "Még egyik úthoz sincs sofőr rendelve.");
+  const results: Omit<DriverBatchResult, "group">[] = [];
+  for (const batch of batches) {
+    const { group: next, ...res } = await sendDriverBatch(group, bookings, batch.driverId, actor, { force: false, origin: "minden sofőrnek" });
+    group = next;
+    results.push(res);
+  }
+  return { results, unassignedCodes: unassigned.map((b) => b.bookingCode) };
 }
 
 /** Szétbontás: minden foglalás újra önálló lesz. A kiosztás visszavonása a diszpécser döntése. */
@@ -1553,10 +1760,8 @@ export async function getRideGroupView(id: string) {
   if (lastNotify > 0 && group.status === "active") {
     if (group.driverNotifiedFingerprint) {
       const notifiedDriverId = group.driverId || "";
-      const individualIds = new Set(individualMemberIds(group));
       const current = bookings.filter(
-        (b): b is Booking =>
-          !!b && b.status !== "cancelled" && !!notifiedDriverId && b.assignedDriverId === notifiedDriverId && !individualIds.has(String(b._id))
+        (b): b is Booking => !!b && b.status !== "cancelled" && !!notifiedDriverId && b.assignedDriverId === notifiedDriverId
       );
       changedSinceNotify = driverSummaryFingerprint(group, current, notifiedDriverId) !== group.driverNotifiedFingerprint;
     } else {
@@ -1572,7 +1777,21 @@ export async function getRideGroupView(id: string) {
   const niPricing = bookings.some((b) => b && billingBasisOf(b) === "per_person")
     ? planNiForGroup(group, bookings, await loadNiTariff())
     : [];
-  return { group, bookings, warnings, conflicts, changedSinceNotify, sharedPriceState, sharedPriceSuggestion, niPricing };
+  const { batches: driverBatches, unassigned } = driverBatchesOf(group, bookings);
+  // Ha a csoportnak nincs saját sofőrje (az utak utanként vannak kiosztva), a jelzés a sofőrönkénti állapotból jön.
+  if (group.status === "active" && !group.driverId) changedSinceNotify = driverBatches.some((d) => d.state === "changed");
+  return {
+    group,
+    bookings,
+    warnings,
+    conflicts,
+    changedSinceNotify,
+    sharedPriceState,
+    sharedPriceSuggestion,
+    niPricing,
+    driverBatches,
+    unassignedCodes: unassigned.map((b) => b.bookingCode),
+  };
 }
 
 /** NI fejenkénti árak kézi frissítése (pl. ha a partnerportálon mondták le valamelyik utat). */

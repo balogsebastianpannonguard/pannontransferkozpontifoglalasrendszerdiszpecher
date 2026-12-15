@@ -47,6 +47,7 @@ import {
 import { formatPrice } from "@/lib/currency";
 import SharedPriceCard from "./SharedPriceCard";
 import NiPricingCard from "./NiPricingCard";
+import MemberOwnPanel, { type MemberOwnDraft } from "./MemberOwnPanel";
 import type { NiPriceRow } from "@/lib/ni-pricing-shared";
 import {
   cardClass,
@@ -126,6 +127,11 @@ const HISTORY_LABEL: Record<string, string> = {
   shared_price: "Közös ár",
   shared_price_off: "Közös ár kikapcsolva",
   ni_prices: "NI árak frissítve",
+  member_assigned: "Külön kiosztva (egy út)",
+  member_unassigned: "Egy út kiosztása visszavonva",
+  member_price: "Egy út ára beírva",
+  member_driver_notified: "Külön kiküldve a sofőrnek",
+  member_passenger_notified: "Külön kiküldve az utasnak",
 };
 
 interface StopsDraft {
@@ -319,6 +325,8 @@ export default function RideGroupDetailClient({
   const [previewResult, setPreviewResult] = useState<{ key: string; warnings: GroupWarning[] } | null>(null);
   const [ackWarnings, setAckWarnings] = useState<GroupWarning[] | null>(null);
   const [ackChecked, setAckChecked] = useState(false);
+  // Ha a tudomásulvétel EGY út külön kiosztásához kell (nem a csoportos kiosztáshoz).
+  const [ackMember, setAckMember] = useState<{ booking: Booking; draft: MemberOwnDraft } | null>(null);
 
   // Időpontok szerkesztése
   const [timeDrafts, setTimeDrafts] = useState<Record<string, string>>({});
@@ -466,7 +474,12 @@ export default function RideGroupDetailClient({
   );
   const selectedVehicle = vehicles.find((v) => v.id === vehicleId);
   const warningCount = warnings.filter((w) => w.level === "warning").length;
-  const notAssignedToGroup = liveBookings.filter((b) => !group.driverId || b.assignedDriverId !== group.driverId);
+  // A külön (utanként) kiosztott utak: saját sofőr/autó, a csoport összesítőjéből kimaradnak.
+  const individualIds = useMemo(() => new Set(group.members.filter((m) => m.individual).map((m) => m.bookingId)), [group.members]);
+  const notAssignedToGroup = liveBookings.filter(
+    (b) => !individualIds.has(String(b._id)) && (!group.driverId || b.assignedDriverId !== group.driverId)
+  );
+  const groupStopCount = liveBookings.filter((b) => !individualIds.has(String(b._id))).length;
 
   function move(index: number, dir: -1 | 1) {
     const order = group.members.map((m) => m.bookingId);
@@ -539,6 +552,7 @@ export default function RideGroupDetailClient({
     setBusy("assign");
     try {
       await act({ action: "assign", driverId, vehicleId, acknowledgeWarnings: acknowledge });
+      setAckMember(null);
       setAckWarnings(null);
       setAckChecked(false);
       setPreviewResult(null);
@@ -550,10 +564,99 @@ export default function RideGroupDetailClient({
     } catch (err) {
       if (err instanceof ActionError && err.status === 409 && Array.isArray(err.data?.warnings)) {
         setAckChecked(false);
+        setAckMember(null);
         setAckWarnings(err.data.warnings ?? []);
       } else {
         toasts.push("error", "Kiosztás sikertelen", err instanceof Error ? err.message : undefined);
       }
+    } finally {
+      setBusy(null);
+    }
+  }
+
+  /** EGY út saját sofőrjének, autójának és árának mentése (a többi út nem változik). */
+  async function saveMember(b: Booking, draft: MemberOwnDraft, acknowledge = false): Promise<boolean> {
+    const id = String(b._id);
+    const assignmentChanged = draft.driverId !== (b.assignedDriverId || "") || draft.vehicleId !== (b.assignedVehicleId || "");
+    const priceText = draft.price.trim();
+    const priceChanged =
+      priceText !== (typeof b.price === "number" ? String(b.price) : "") || draft.currency !== (b.priceCurrency || "HUF");
+    if (assignmentChanged && (!!draft.driverId) !== (!!draft.vehicleId)) {
+      toasts.push("error", "Válassz sofőrt és autót is", "Vagy mindkettőt add meg, vagy mindkettőt hagyd üresen (visszavonás).");
+      return false;
+    }
+    if (priceChanged && !priceText) {
+      toasts.push("error", "Hiányzó ár", "Írd be az út árát (0 is lehet).");
+      return false;
+    }
+    setBusy("member-" + id);
+    try {
+      const done: string[] = [];
+      if (assignmentChanged) {
+        await act({ action: "member_assign", bookingId: id, driverId: draft.driverId, vehicleId: draft.vehicleId, acknowledgeWarnings: acknowledge });
+        done.push(draft.driverId ? "sofőr és autó beállítva" : "kiosztás visszavonva");
+      }
+      let pending = false;
+      if (priceChanged) {
+        const data = await act({ action: "member_price", bookingId: id, price: priceText, currency: draft.currency });
+        pending = data?.memberPriceResult === "pending_approval";
+        done.push(pending ? "az ár admin-jóváhagyásra vár" : "ár beírva");
+      }
+      setAckWarnings(null);
+      setAckMember(null);
+      setAckChecked(false);
+      toasts.push(
+        "success",
+        `#${b.bookingCode} mentve`,
+        `${done.join(", ")}.${b.driverNotified && assignmentChanged ? " A sofőr a korábbi állapotot ismeri – küldd ki újra." : ""}`
+      );
+      return true;
+    } catch (err) {
+      if (err instanceof ActionError && err.status === 409 && Array.isArray(err.data?.warnings)) {
+        setAckChecked(false);
+        setAckMember({ booking: b, draft });
+        setAckWarnings(err.data.warnings ?? []);
+      } else {
+        if (err instanceof ActionError && err.status === 409 && err.message.includes("Frissítsd")) await refresh();
+        toasts.push("error", "Mentés sikertelen", err instanceof Error ? err.message : undefined);
+      }
+      return false;
+    } finally {
+      setBusy(null);
+    }
+  }
+
+  /** KÜLÖN kiküldés egy útról: a sofőrnek (csak erről az útról szóló e-mail) vagy az utasnak (véglegesítés). */
+  async function sendMember(b: Booking, target: "driver" | "passenger") {
+    const id = String(b._id);
+    const question =
+      target === "driver"
+        ? `Kiküldöd KÜLÖN a(z) #${b.bookingCode} utat ${b.assignedDriverName || "a sofőrnek"}${
+            b.assignedVehicleName ? ` (${b.assignedVehicleName})` : ""
+          }? Csak erről az egy útról kap e-mailt. Az utas nem kap értesítést.`
+        : b.travelerEmail
+          ? `Kiküldöd a véglegesítést az utasnak (#${b.bookingCode}, ${b.travelerName} – ${b.travelerEmail})? Az e-mailben a sofőr, az autó és az ár is szerepel.`
+          : `A(z) #${b.bookingCode} utashoz nincs e-mail cím, ezért e-mail nem megy ki – csak a foglalás lesz „Értesítve” állapotú. Folytatod?`;
+    if (!window.confirm(question)) return;
+    setBusy((target === "driver" ? "msend-" : "mpass-") + id);
+    try {
+      const res = await fetch(`/api/bookings/${id}/finalize`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        credentials: "include",
+        body: JSON.stringify({ withDriver: target === "driver", separate: true }),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(data?.error || "A kiküldés nem sikerült.");
+      await refresh();
+      toasts.push(
+        "success",
+        target === "driver" ? `#${b.bookingCode} külön kiküldve a sofőrnek` : `#${b.bookingCode} kiküldve az utasnak`,
+        target === "driver" ? `${b.assignedDriverName || "A sofőr"} csak erről az útról kapott értesítést.` : b.travelerEmail || undefined
+      );
+      if (data?.warning) toasts.push("info", "E-mail figyelmeztetés", data.warning);
+    } catch (err) {
+      toasts.push("error", "Kiküldés sikertelen", err instanceof Error ? err.message : undefined);
     } finally {
       setBusy(null);
     }
@@ -571,7 +674,9 @@ export default function RideGroupDetailClient({
   async function notifyDriver() {
     if (
       !window.confirm(
-        `Kiküldöd a közös fuvart ${group.driverName || "a sofőrnek"}? Egy összesítő e-mailt kap az összes úttal, sorrendben. Az utasok nem kapnak értesítést.`
+        `Kiküldöd a közös fuvart ${group.driverName || "a sofőrnek"}? Egy összesítő e-mailt kap ${
+          individualIds.size > 0 ? `a csoport sofőrjénél lévő ${groupStopCount} úttal (a külön kiosztott utak nélkül)` : "az összes úttal"
+        }, sorrendben. Az utasok nem kapnak értesítést.`
       )
     )
       return;
@@ -797,7 +902,11 @@ export default function RideGroupDetailClient({
                 const draft = timeDrafts[id];
                 const timeValue = draft ?? b.pickupTime ?? "";
                 const mismatch =
-                  !!group.driverId && b.status !== "cancelled" && b.status !== "completed" && b.assignedDriverId !== group.driverId;
+                  !!group.driverId &&
+                  !m.individual &&
+                  b.status !== "cancelled" &&
+                  b.status !== "completed" &&
+                  b.assignedDriverId !== group.driverId;
                 return (
                   <li
                     key={m.bookingId}
@@ -880,6 +989,21 @@ export default function RideGroupDetailClient({
                           saving={busy === "stops-" + id}
                           locked={busy !== null}
                           onSave={(d) => saveStops(b, d)}
+                        />
+
+                        <MemberOwnPanel
+                          booking={b}
+                          drivers={drivers}
+                          vehicles={vehicles}
+                          readOnly={readOnly}
+                          individual={!!m.individual}
+                          locked={busy !== null}
+                          saving={busy === "member-" + id}
+                          sendingDriver={busy === "msend-" + id}
+                          sendingPassenger={busy === "mpass-" + id}
+                          onSave={(d) => saveMember(b, d)}
+                          onSendDriver={() => void sendMember(b, "driver")}
+                          onSendPassenger={() => void sendMember(b, "passenger")}
                         />
 
                         {mismatch && (
@@ -1041,6 +1165,11 @@ export default function RideGroupDetailClient({
                   {busy === "assign" ? <Loader2 className="h-4 w-4 animate-spin" /> : <Check className="h-4 w-4" />}
                   Kiosztás mind a(z) {liveBookings.length} útra
                 </button>
+                {individualIds.size > 0 && (
+                  <p className="mt-2 text-[11.5px] font-medium leading-snug text-slate-400">
+                    {individualIds.size} út külön van kiosztva. Ez a gomb azokat is erre a sofőrre és autóra írja át.
+                  </p>
+                )}
                 {group.driverId && (
                   <button onClick={() => void unassign()} disabled={busy !== null} className={`${secondaryBtn} mt-2 w-full`}>
                     Kiosztás visszavonása
@@ -1076,7 +1205,8 @@ export default function RideGroupDetailClient({
               </button>
               <p className="mt-2 text-[11.5px] font-medium leading-snug text-slate-400">
                 A sofőr egy összesítő e-mailt kap a teljes fuvarról, az utak pedig egyenként megjelennek a sofőri felületén. Az utasok értesítése
-                foglalásonként, a foglalás oldalán történik.
+                foglalásonként, a foglalás oldalán történik. Ha utanként más a sofőr, az autó vagy az ár, az utak soránál külön is beállíthatod
+                és külön ki is küldheted őket{individualIds.size > 0 ? ` – most ${individualIds.size} út megy külön, ezek az összesítőből kimaradnak` : ""}.
               </p>
             </section>
           )}
@@ -1192,7 +1322,11 @@ export default function RideGroupDetailClient({
       </div>
 
       {/* Figyelmeztetések tudomásulvétele kiosztás előtt */}
-      <Modal open={!!ackWarnings} onClose={() => setAckWarnings(null)} title="Figyelmeztetések a kiosztás előtt">
+      <Modal
+        open={!!ackWarnings}
+        onClose={() => setAckWarnings(null)}
+        title={ackMember ? `Figyelmeztetések – #${ackMember.booking.bookingCode} külön kiosztása` : "Figyelmeztetések a kiosztás előtt"}
+      >
         <WarningList warnings={ackWarnings || []} compact />
         <label className="mt-4 flex items-start gap-3 rounded-2xl border border-slate-200 bg-slate-50 p-3 text-sm font-semibold text-slate-700">
           <input type="checkbox" checked={ackChecked} onChange={(e) => setAckChecked(e.target.checked)} className="mt-0.5 h-4 w-4 accent-indigo-600" />
@@ -1204,8 +1338,12 @@ export default function RideGroupDetailClient({
           <button onClick={() => setAckWarnings(null)} className={secondaryBtn}>
             Mégse
           </button>
-          <button onClick={() => void assign(true)} disabled={!ackChecked || busy !== null} className={primaryBtn}>
-            {busy === "assign" ? <Loader2 className="h-4 w-4 animate-spin" /> : <Check className="h-4 w-4" />} Kiosztás így is
+ <button
+            onClick={() => void (ackMember ? saveMember(ackMember.booking, ackMember.draft, true) : assign(true))}
+            disabled={!ackChecked || busy !== null}
+            className={primaryBtn}
+          >
+            {busy === "assign" || (busy || "").startsWith("member-") ? <Loader2 className="h-4 w-4 animate-spin" /> : <Check className="h-4 w-4" />} Kiosztás így is
           </button>
         </div>
       </Modal>

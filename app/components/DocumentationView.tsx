@@ -275,6 +275,7 @@ const DOCUMENTATION_SECTIONS: DocumentationSection[] = [
       "Ha a sofőrnek kiküldés után módosítasz (időpont, sorrend, tag, kiosztás), a sofőr a régi adatokat ismeri – az oldal ezt jelzi, küldd ki újra.",
       "Ha olyan utas idejét módosítod, akit már értesítettél (Véglegesítés), a foglalás oldalán küldd ki neki újra a véglegesítést.",
       "A számlázás továbbra is foglalásonként, a saját árával történik; a közös fuvar összege csak tájékoztató.",
+      "Utanként külön is megadható: a közös fuvar oldalán minden út soránál beállíthatsz saját sofőrt, autót és árat, és az utat külön ki is küldheted a sofőrnek, illetve az utasnak. A külön kiosztott út a csoport összesítőjéből kimarad; a csoportos kiosztás, a közös ár és az összesítő kiküldés ugyanúgy megmaradt.",
       "Közös ár (kapcsolható): a közös fuvar oldalán bekapcsolva megadod a teljes árat, és a program szétosztja a foglalásokra – egyenlően, utasszám szerint vagy kézzel. A részek összege mindig pontosan a teljes ár.",
       "A közös árból jövő részek a szokásos szabályokkal kerülnek a foglalásokra: diszpécsernél az ártartományon kívüli rész admin-jóváhagyásra megy. Kikapcsoláskor, kivételkor vagy szétbontáskor az eredeti árak visszaállíthatók.",
     ],

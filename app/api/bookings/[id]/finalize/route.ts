@@ -12,7 +12,7 @@ import {
 import { buildTrackUrl } from "@/lib/partner-portal-url";
 import { getMongoDb } from "@/lib/mongodb";
 import { isNiBooking, niCopyRecipients } from "@/lib/ni-recipients";
-import { notifyDriverForGroupedBooking, RideGroupError } from "@/lib/ride-groups";
+import { logMemberSent, notifyDriverForGroupedBooking, RideGroupError } from "@/lib/ride-groups";
 
 export const dynamic = "force-dynamic";
 
@@ -26,7 +26,8 @@ export async function POST(
   }
 
   try {
-    const { withDriver } = await request.json();
+    // separate: a közös fuvar oldaláról, EGY útra indított külön kiküldés – nem megy összesítő, csak erről az útról szól.
+    const { withDriver, separate } = await request.json();
     const { id } = await params;
 
     const booking = await getBookingById(id);
@@ -77,7 +78,7 @@ export async function POST(
     const emailWarnings: string[] = [];
     // Közös fuvarban lévő útnál a sofőr nem kap utanként külön e-mailt: egy összesítő megy a fuvarról.
     let groupNotice: string | null = null;
-    if (withDriver && booking.rideGroupId) {
+    if (withDriver && booking.rideGroupId && separate !== true) {
       try {
         const res = await notifyDriverForGroupedBooking(id, { email: user.email, name: user.name, role: user.role });
         if (res) {
@@ -224,6 +225,18 @@ export async function POST(
         message: withDriver ? "Kiküldve a sofőrnek (az utas nem kapott értesítést)." : "Véglegesítve (utas értesítve).",
       },
     });
+
+    if (separate === true && booking.rideGroupId) {
+      await logMemberSent(
+        booking.rideGroupId,
+        id,
+        withDriver ? "driver" : "passenger",
+        { email: user.email, name: user.name, role: user.role },
+        withDriver
+          ? `külön kiküldve: ${booking.assignedDriverName || "sofőr"}${booking.assignedVehicleName ? ` · ${booking.assignedVehicleName}` : ""}`
+          : `utas értesítve (${booking.travelerEmail || "nincs e-mail cím"})`
+      ).catch((err) => console.error("[finalize] ride group history failed", err));
+    }
 
     const updatedBooking = await getBookingById(id);
     return NextResponse.json({

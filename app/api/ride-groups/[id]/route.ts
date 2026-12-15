@@ -4,6 +4,8 @@ import {
   addMembers,
   applySharedPrice,
   assignGroup,
+  assignMember,
+  setMemberPrice,
   changeKind,
   disableSharedPrice,
   dissolveGroup,
@@ -64,10 +66,12 @@ type ActionBody = {
   currency?: unknown;
   mode?: unknown;
   amounts?: unknown;
+  price?: unknown;
 };
 
 /**
  * Műveletek egy közös fuvaron (action):
+ *  member_assign (sofőr + autó EGY útra), member_price (EGY út ára),
  *  add, remove, reorder, time, stops (további felvételi pontok és idejük), note, kind, assign, evaluate, notify, dissolve,
  *  price_preview (közös ár előnézet, nem ment), price_apply (közös ár beírása), price_disable (kikapcsolás).
  * Minden sikeres művelet után a friss teljes nézetet adja vissza.
@@ -124,6 +128,21 @@ export async function POST(request: NextRequest, { params }: { params: Promise<{
           actor
         );
         extra.assignWarnings = res.warnings;
+        break;
+      }
+      case "member_assign": {
+        const res = await assignMember(
+          id,
+          String(body.bookingId || ""),
+          { driverId: body.driverId, vehicleId: body.vehicleId, acknowledgeWarnings: body.acknowledgeWarnings === true },
+          actor
+        );
+        extra.assignWarnings = res.warnings;
+        break;
+      }
+      case "member_price": {
+        const res = await setMemberPrice(id, String(body.bookingId || ""), { price: body.price, currency: body.currency }, actor);
+        extra.memberPriceResult = res.result;
         break;
       }
       case "evaluate": {

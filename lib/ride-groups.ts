@@ -40,6 +40,7 @@ import {
   computeGroupWarnings,
   computeSharedPriceState,
   hasBlockingWarnings,
+  individualMemberIds,
   RIDE_GROUP_KIND_LABEL,
   SHARED_PRICE_MODE_LABEL,
   sharedPriceParticipants,
@@ -81,6 +82,8 @@ function actorName(actor: Actor): string {
 }
 
 type RideGroupDoc = Omit<RideGroup, "_id"> & { _id: ObjectId };
+
+const MAX_SHARED_TOTAL = 100_000_000;
 
 function convert(doc: RideGroupDoc | null): RideGroup | null {
   if (!doc) return null;
@@ -393,6 +396,7 @@ export async function evaluateGroup(
     referenceDriverId: group.driverId,
     referenceVehicleId: group.vehicleId,
     externalConflicts: conflicts,
+    individualIds: individualMemberIds(group),
   });
   return { warnings, conflicts };
 }
@@ -900,7 +904,7 @@ export async function assignGroup(
     }
     const updated = await saveGroup(
       group,
-      {},
+      group.members.some((m) => m.individual) ? { members: group.members.map(withoutIndividual) } : {},
       historyEntry("unassigned", actor, "Sofőr és autó visszavonva minden útról"),
       ["driverId", "driverName", "vehicleId", "vehicleName"]
     );
@@ -933,9 +937,19 @@ export async function assignGroup(
           .map((w) => w.code)
           .join(", ")})`
       : "";
+  // A csoportos kiosztás (mint eddig) minden élő útra érvényes – a külön kiosztás jelölése ezeken megszűnik.
+  const liveIds = new Set(live.map((b) => String(b._id)));
   const updated = await saveGroup(
     group,
-    { driverId, driverName: driver.name, vehicleId, vehicleName: vehicle.name },
+    {
+      driverId,
+      driverName: driver.name,
+      vehicleId,
+      vehicleName: vehicle.name,
+      ...(group.members.some((m) => m.individual && liveIds.has(m.bookingId))
+        ? { members: group.members.map((m) => (m.individual && liveIds.has(m.bookingId) ? withoutIndividual(m) : m)) }
+        : {}),
+    },
     historyEntry("assigned", actor, `${driver.name} · ${vehicle.name}${ackText}`)
   );
   await Promise.all(
@@ -953,6 +967,207 @@ export async function assignGroup(
   return { group: updated, warnings };
 }
 
+function withoutIndividual(m: RideGroupMember): RideGroupMember {
+  if (!m.individual) return m;
+  const { individual: _drop, ...rest } = m;
+  void _drop;
+  return rest;
+}
+
+/**
+ * KÜLÖN kiosztás: sofőr és autó EGY útra a közös fuvaron belül (a többi út kiosztása nem változik).
+ * Az út "külön kiosztott" jelölést kap, így a csoport összesítőjéből kimarad, és külön küldhető ki.
+ * Figyelmeztetésnél 409-et ad a listával; a diszpécser a tudomásulvétellel folytathatja.
+ * Üres driverId+vehicleId: ennek az egy útnak a kiosztása visszavonva.
+ */
+export async function assignMember(
+  groupId: string,
+  bookingId: string,
+  input: { driverId?: string; vehicleId?: string; acknowledgeWarnings?: boolean },
+  actor: Actor
+): Promise<{ group: RideGroup; warnings: GroupWarning[] }> {
+  const group = await requireActiveGroup(groupId);
+  const member = group.members.find((m) => m.bookingId === bookingId);
+  if (!member) throw new RideGroupError(404, "Ez a foglalás nincs ebben a közös fuvarban.");
+  const booking = (await loadBookingsByIds([bookingId])).get(bookingId);
+  if (!booking) throw new RideGroupError(404, "A foglalás nem található.");
+  if (booking.status === "cancelled" || booking.status === "completed") {
+    throw new RideGroupError(400, `A(z) #${booking.bookingCode} út már le van zárva, a kiosztása nem módosítható.`);
+  }
+  const driverId = (input.driverId || "").trim();
+  const vehicleId = (input.vehicleId || "").trim();
+
+  if (!driverId && !vehicleId) {
+    if (booking.assignedDriverId || booking.assignedVehicleId) {
+      await releaseBookingAssignment(bookingId, actor.email, `Hozzárendelés visszavonva erről az útról a közös fuvarban (${group.groupCode})`, {
+        keepClosedStatus: true,
+      });
+    }
+    const updated = await saveGroup(
+      group,
+      { members: group.members.map((m) => (m.bookingId === bookingId ? withoutIndividual(m) : m)) },
+      historyEntry("member_unassigned", actor, `#${member.bookingCode}: sofőr és autó visszavonva`)
+    );
+    await pushBookingAudit([bookingId], actor, `Közös fuvar (${group.groupCode}): sofőr és autó visszavonva erről az útról`);
+    return { group: updated, warnings: [] };
+  }
+
+  if (!driverId || !vehicleId) throw new RideGroupError(400, "Válassz sofőrt és autót is.");
+  const { driver, vehicle } = await loadResources(driverId, vehicleId);
+  if (!driver) throw new RideGroupError(404, "A kiválasztott sofőr nem található.");
+  if (!vehicle) throw new RideGroupError(404, "A kiválasztott autó nem található.");
+
+  const warnings: GroupWarning[] = [];
+  const pax = Number(booking.travelers) || 0;
+  if (typeof vehicle.seats === "number" && vehicle.seats > 0 && pax > vehicle.seats) {
+    warnings.push({ code: "capacity", level: "warning", message: `#${booking.bookingCode}: ${pax} utas, de a(z) ${vehicle.name} csak ${vehicle.seats} férőhelyes.` });
+  }
+  if (vehicle.condition === "not_working") {
+    warnings.push({ code: "vehicle_not_working", level: "warning", message: `A(z) ${vehicle.name} szervizben van / nem használható.` });
+  } else if (vehicle.condition === "debrecen_only") {
+    warnings.push({ code: "vehicle_debrecen_only", level: "info", message: `A(z) ${vehicle.name} csak Debrecenben használható.` });
+  }
+  if (driver.status === "inactive" || driver.status === "on_leave") {
+    warnings.push({
+      code: "driver_unavailable",
+      level: "warning",
+      message: `${driver.name} jelenleg ${driver.status === "on_leave" ? "szabadságon van" : "inaktív"}.`,
+    });
+  }
+  const conflicts = await findExternalConflicts(group, [booking], driverId, vehicleId);
+  if (conflicts.length > 0) {
+    const list = conflicts
+      .slice(0, 4)
+      .map((c) => {
+        const who = c.resource === "both" ? "sofőr és autó" : c.resource === "driver" ? "sofőr" : "autó";
+        return `#${c.bookingCode} (${[c.pickupDate, c.pickupTime].filter(Boolean).join(" ")}, ${who})`;
+      })
+      .join(", ");
+    warnings.push({
+      code: "resource_conflict",
+      level: "warning",
+      message: `A sofőrnek vagy az autónak ugyanekkor másik, csoporton kívüli útja is van: ${list}${conflicts.length > 4 ? ` és még ${conflicts.length - 4}` : ""}.`,
+    });
+  }
+  if (hasBlockingWarnings(warnings) && !input.acknowledgeWarnings) {
+    throw new RideGroupError(409, "Figyelmeztetések vannak. Nézd át, és ha így is jó, vállald a kiosztást.", { warnings });
+  }
+
+  await assignBooking(bookingId, { driverId, driverName: driver.name, vehicleId, vehicleName: vehicle.name }, actor.email);
+  await markBookingTouchedByDispatcher(bookingId);
+  const ackText =
+    hasBlockingWarnings(warnings) && input.acknowledgeWarnings
+      ? ` – figyelmeztetések ellenére, vállalta: ${actorName(actor)} (${warnings
+          .filter((w) => w.level === "warning")
+          .map((w) => w.code)
+          .join(", ")})`
+      : "";
+  // Ha pont a csoport sofőrjét és autóját kapta, az út a csoport kiosztásán van (nem külön).
+  const sameAsGroup = !!group.driverId && driverId === group.driverId && vehicleId === (group.vehicleId || "");
+  const updated = await saveGroup(
+    group,
+    {
+      members: group.members.map((m) =>
+        m.bookingId === bookingId ? (sameAsGroup ? withoutIndividual(m) : { ...m, individual: true }) : m
+      ),
+    },
+    historyEntry("member_assigned", actor, `#${member.bookingCode}: ${driver.name} · ${vehicle.name}${ackText}`)
+  );
+  await createAuditLog({
+    timestamp: Date.now(),
+    action: "booking.assigned",
+    actor: actor.email,
+    targetType: "booking",
+    targetId: bookingId,
+    details: `${driver.name} - ${vehicle.name} (külön kiosztva a közös fuvarban: ${group.groupCode})${ackText}`,
+  }).catch(() => {});
+  return { group: updated, warnings };
+}
+
+/**
+ * KÜLÖN ár: egy út árának beírása a közös fuvar oldaláról. Ugyanazok a szabályok, mint a foglalás oldalán
+ * (ártartomány → jóváhagyás, napló). A közös ár és az NI-tarifa kártyái ezután jelzik, ha eltér tőlük.
+ */
+export async function setMemberPrice(
+  groupId: string,
+  bookingId: string,
+  input: { price?: unknown; currency?: unknown },
+  actor: Actor
+): Promise<{ group: RideGroup; result: "applied" | "pending_approval" | "unchanged" }> {
+  const group = await requireActiveGroup(groupId);
+  const member = group.members.find((m) => m.bookingId === bookingId);
+  if (!member) throw new RideGroupError(404, "Ez a foglalás nincs ebben a közös fuvarban.");
+  const b = (await loadBookingsByIds([bookingId])).get(bookingId);
+  if (!b) throw new RideGroupError(404, "A foglalás nem található.");
+  const raw = typeof input.price === "string" ? input.price.replace(/\s+/g, "").replace(",", ".") : input.price;
+  const price = Math.round(Number(raw));
+  if (raw === "" || raw === null || raw === undefined || !Number.isFinite(price) || price < 0) {
+    throw new RideGroupError(400, "Adj meg érvényes árat (0 vagy nagyobb szám).");
+  }
+  if (price > MAX_SHARED_TOTAL) throw new RideGroupError(400, "Ez az összeg irreálisan nagy. Ellenőrizd a beírt árat.");
+  const currency = normalizeCurrency(input.currency ?? b.priceCurrency);
+  const currentCurrency = b.priceCurrency || "HUF";
+  if (b.price === price && currentCurrency === currency) return { group, result: "unchanged" };
+
+  const range = await checkDispatcherPriceRange(b, price, currency, actor.role);
+  if (range) {
+    await requestPriceApproval(b, { requestedPrice: price, currency, reason: `Külön ár a közös fuvar (${group.groupCode}) oldaláról` }, actor);
+    const updated = await saveGroup(
+      group,
+      {},
+      historyEntry("member_price", actor, `#${member.bookingCode}: ${formatPrice(price, currency)} (jóváhagyásra vár)`)
+    );
+    return { group: updated, result: "pending_approval" };
+  }
+  if (b.priceApprovalStatus === "pending_approval") {
+    await withdrawPriceApproval(bookingId, actor.email, `Jóváhagyási kérés visszavonva – új ár a közös fuvar (${group.groupCode}) oldaláról`);
+  }
+  const changes = [{ field: "Ár", oldValue: b.price, newValue: price }];
+  if (currentCurrency !== currency) changes.push({ field: "Pénznem", oldValue: b.priceCurrency as any, newValue: currency as any });
+  await updateBooking(
+    bookingId,
+    { price, priceCurrency: currency },
+    actor.email,
+    JSON.stringify({ message: `Ár beírva a közös fuvar (${group.groupCode}) oldaláról`, changes })
+  );
+  await markBookingTouchedByDispatcher(bookingId);
+  await createAuditLog({
+    timestamp: Date.now(),
+    action: "booking.modified",
+    actor: actor.email,
+    targetType: "booking",
+    targetId: bookingId,
+    details: JSON.stringify({ price, priceCurrency: currency, rideGroup: group.groupCode, memberPrice: true }),
+  }).catch((err) => console.error("[ride-groups] audit log failed", err));
+  const updated = await saveGroup(
+    group,
+    {},
+    historyEntry(
+      "member_price",
+      actor,
+      `#${member.bookingCode}: ${typeof b.price === "number" ? formatPrice(b.price, currentCurrency) : "–"} → ${formatPrice(price, currency)}`
+    )
+  );
+  return { group: updated, result: "applied" };
+}
+
+/** A külön kiküldés nyoma a csoport előzményeiben (maga a kiküldés a foglalás szokásos útján megy). */
+export async function logMemberSent(groupId: string, bookingId: string, target: "driver" | "passenger", actor: Actor, note?: string): Promise<void> {
+  const group = await getRideGroup(groupId);
+  if (!group || group.status !== "active") return;
+  const member = group.members.find((m) => m.bookingId === bookingId);
+  if (!member) return;
+  await saveGroup(
+    group,
+    {},
+    historyEntry(
+      target === "driver" ? "member_driver_notified" : "member_passenger_notified",
+      actor,
+      `#${member.bookingCode}${note ? `: ${note}` : ""}`
+    )
+  );
+}
+
 /**
  * Kiküldés a sofőrnek: EGY összesítő e-mail a teljes közös fuvarról (megállók sorrendben),
  * és minden élő tagon ugyanaz a státusz-logika, mint az egyedi "Kiküldés Sofőrnek"-nél.
@@ -964,8 +1179,17 @@ export async function notifyGroupDriver(
   const group = await requireActiveGroup(groupId);
   if (!group.driverId) throw new RideGroupError(400, "Előbb rendelj sofőrt és autót a közös fuvarhoz.");
   const bookings = await loadGroupBookings(group);
-  const live = bookings.filter((b): b is Booking => !!b && b.status !== "cancelled");
-  if (live.length === 0) throw new RideGroupError(400, "Nincs kiküldhető út a közös fuvarban.");
+  // A külön (utanként) kiosztott utak nem kerülnek az összesítőbe – azok külön mennek ki a saját sofőrjüknek.
+  const individualIds = new Set(individualMemberIds(group));
+  const live = bookings.filter((b): b is Booking => !!b && b.status !== "cancelled" && !individualIds.has(String(b._id)));
+  if (live.length === 0) {
+    throw new RideGroupError(
+      400,
+      individualIds.size > 0
+        ? "Minden út külön van kiosztva – ezeket utanként, a saját soruknál küldd ki."
+        : "Nincs kiküldhető út a közös fuvarban."
+    );
+  }
   const badTime = live.filter((b) => !/^([01]\d|2[0-3]):([0-5]\d)$/.test((b.pickupTime || "").trim()));
   if (badTime.length > 0) {
     throw new RideGroupError(
@@ -1104,9 +1328,15 @@ export async function notifyDriverForGroupedBooking(
   const group = await getRideGroup(groupId);
   if (!group || group.status !== "active") return null;
 
+  // Külön kiosztott út: nem része az összesítőnek, a szokásos (egy útról szóló) e-mail megy róla.
+  const individualIds = new Set(individualMemberIds(group));
+  if (individualIds.has(bookingId)) return null;
+
   const bookings = await loadGroupBookings(group);
   const driverId = booking.assignedDriverId;
-  const mine = bookings.filter((b): b is Booking => !!b && b.status !== "cancelled" && b.assignedDriverId === driverId);
+  const mine = bookings.filter(
+    (b): b is Booking => !!b && b.status !== "cancelled" && b.assignedDriverId === driverId && !individualIds.has(String(b._id))
+  );
   if (mine.length < 2) return null;
 
   const lastNotify = group.driverNotifiedAt || 0;
@@ -1323,8 +1553,10 @@ export async function getRideGroupView(id: string) {
   if (lastNotify > 0 && group.status === "active") {
     if (group.driverNotifiedFingerprint) {
       const notifiedDriverId = group.driverId || "";
+      const individualIds = new Set(individualMemberIds(group));
       const current = bookings.filter(
-        (b): b is Booking => !!b && b.status !== "cancelled" && !!notifiedDriverId && b.assignedDriverId === notifiedDriverId
+        (b): b is Booking =>
+          !!b && b.status !== "cancelled" && !!notifiedDriverId && b.assignedDriverId === notifiedDriverId && !individualIds.has(String(b._id))
       );
       changedSinceNotify = driverSummaryFingerprint(group, current, notifiedDriverId) !== group.driverNotifiedFingerprint;
     } else {
@@ -1396,7 +1628,6 @@ export async function dissolveAllRideGroups(actor: Actor): Promise<number> {
  * ártartományon kívüli rész admin-jóváhagyásra megy. A számlázás továbbra is foglalásonként történik.
  * ---------------------------------------------------------------------------------------------- */
 
-const MAX_SHARED_TOTAL = 100_000_000;
 
 export interface SharedPriceInput {
   total?: unknown;

@@ -34,6 +34,16 @@ export interface RideGroupMember {
   bookingCode: string;
   addedAt: number;
   addedBy: string;
+  /**
+   * Külön kiosztott út: ennek az útnak saját sofőrje/autója van (nem a csoporté). A csoport összesítőjéből
+   * kimarad, külön megy ki a sofőrnek, és nem számít eltérésnek a csoport kiosztásához képest.
+   */
+  individual?: boolean;
+}
+
+/** A külön (utanként) kiosztott tagok foglalás-azonosítói. */
+export function individualMemberIds(group: Pick<RideGroup, "members">): string[] {
+  return group.members.filter((m) => m.individual).map((m) => m.bookingId);
 }
 
 export interface RideGroupHistoryEntry {
@@ -341,6 +351,8 @@ export function computeGroupWarnings(input: {
   referenceDriverId?: string;
   referenceVehicleId?: string;
   externalConflicts?: ExternalConflict[];
+  /** A külön (utanként) kiosztott utak – ezeknél a csoporttól eltérő sofőr/autó szándékos, nem figyelmeztetünk rá. */
+  individualIds?: string[];
 }): GroupWarning[] {
   const { kind, vehicle, driver } = input;
   const refDriverId = input.referenceDriverId || input.driverId;
@@ -511,9 +523,11 @@ export function computeGroupWarnings(input: {
 
   // Eltérő egyedi hozzárendelés: a tagok egy része más sofőrnél/autónál van, mint a csoport.
   if (refDriverId || refVehicleId) {
+    const individual = new Set(input.individualIds || []);
     const off = live.filter(
       (b) =>
         b.status !== "completed" &&
+        !individual.has(String(b._id || "")) &&
         ((b.assignedDriverId && refDriverId && b.assignedDriverId !== refDriverId) ||
           (b.assignedVehicleId && refVehicleId && b.assignedVehicleId !== refVehicleId))
     );

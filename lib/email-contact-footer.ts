@@ -49,18 +49,25 @@ export interface ContactBlockStyle {
 
 const TEXT = {
   title: { hu: "Kapcsolat", en: "Contact", both: "Kapcsolat · Contact" },
-  dispatchName: { hu: "Diszpécserközpont", en: "Dispatch centre", both: "Diszpécserközpont · Dispatch centre" },
+  dispatchEyebrow: {
+    hu: "Utazás · Foglalás · Időpont",
+    en: "Trip · Booking · Schedule",
+    both: "Utazás · Foglalás · Trip · Booking",
+  },
+  dispatchName: { hu: "Diszpécserközpont", en: "Dispatch Centre", both: "Diszpécserközpont · Dispatch Centre" },
   dispatchWhen: {
-    hu: "Utazás, foglalás, időpont, sofőr – bármi az úttal kapcsolatban.",
-    en: "Your trip, booking, pickup time or driver – anything about the journey.",
-    both: "Utazás, foglalás, időpont, sofőr – bármi az úttal kapcsolatban.<br>Your trip, booking, pickup time or driver – anything about the journey.",
+    hu: "Utazással, foglalással, időponttal vagy a sofőrrel kapcsolatos minden kérdésben állunk rendelkezésére.",
+    en: "For anything about your trip, booking, pickup time or driver.",
+    both: "Utazással, foglalással, időponttal vagy a sofőrrel kapcsolatos minden kérdésben.<br>For anything about your trip, booking, pickup time or driver.",
   },
-  techRole: { hu: "Technikai segítség", en: "Technical support", both: "Technikai segítség · Technical support" },
+  techEyebrow: { hu: "Technikai segítség", en: "Technical support", both: "Technikai segítség · Technical support" },
   techWhen: {
-    hu: "Csak technikai probléma esetén (belépés, link, e-mail, a rendszer hibája).",
-    en: "Technical issues only (sign-in, links, e-mails, system errors).",
-    both: "Csak technikai probléma esetén (belépés, link, e-mail, a rendszer hibája).<br>Technical issues only (sign-in, links, e-mails, system errors).",
+    hu: "Kizárólag technikai probléma esetén: belépés, link, e-mail vagy a rendszer hibája.",
+    en: "Technical issues only: sign-in, links, e-mails or system errors.",
+    both: "Kizárólag technikai probléma esetén: belépés, link, e-mail, rendszerhiba.<br>Technical issues only: sign-in, links, e-mails, system errors.",
   },
+  phone: { hu: "Telefon", en: "Phone", both: "Telefon" },
+  email: { hu: "E-mail", en: "E-mail", both: "E-mail" },
 } as const;
 
 function esc(s: string) {
@@ -71,44 +78,49 @@ function esc(s: string) {
 export function contactBlockHtml(style: ContactBlockStyle = {}): string {
   const lang = style.lang ?? "both";
   const accent = style.accent ?? "#0B3D91";
-  const badgeBg = style.badgeBg ?? "#0B1F3A";
-  const badgeFg = style.badgeFg ?? "#FFFFFF";
   const ink = style.ink ?? "#0F172A";
   const muted = style.muted ?? "#475569";
   const label = style.label ?? "#94A3B8";
   const line = style.line ?? "#E2E8F0";
   const font = style.font ?? "Arial,Helvetica,sans-serif";
-  const a = (href: string, text: string, big = false) =>
-    `<a href="${href}" style="color:${accent}; text-decoration:none; font-weight:700;${big ? " font-size:17px; letter-spacing:0.2px;" : ""}">${text}</a>`;
-  const badge = (text: string, bg: string, fg: string) =>
-    `<td width="46" valign="top" style="width:46px;"><div style="width:46px; height:46px; line-height:46px; text-align:center; background:${bg}; border-radius:23px; color:${fg}; font-family:${font}; font-size:15px; font-weight:700; letter-spacing:0.5px;">${text}</div></td>`;
-  const person = (opts: { badge: string; bg: string; fg: string; name: string; when: string; lines: string[] }) =>
-    `<table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0"><tr>
-${badge(opts.badge, opts.bg, opts.fg)}
-<td valign="top" style="padding-left:14px; font-family:${font}; font-size:13px; line-height:1.6; color:${muted};">
-<div style="font-size:15px; font-weight:700; color:${ink};">${opts.name}</div>
-<div style="padding-bottom:6px;">${opts.when}</div>
-${opts.lines.map((l) => `<div>${l}</div>`).join("\n")}
+
+  const row = (name: string, value: string) =>
+    `<tr><td width="64" valign="baseline" style="width:64px; padding:3px 0; font-family:${font}; font-size:11px; letter-spacing:0.6px; text-transform:uppercase; color:${label};">${name}</td><td valign="baseline" style="padding:3px 0; font-family:${font};">${value}</td></tr>`;
+  const phoneLink = (href: string, text: string, strong: boolean) =>
+    `<a href="tel:${href}" style="color:${ink}; text-decoration:none; font-weight:700; font-size:${strong ? 18 : 14}px; letter-spacing:0.3px; white-space:nowrap;">${text}</a>`;
+  const mailLink = (addr: string) =>
+    `<a href="mailto:${addr}" style="color:${accent}; text-decoration:none; font-weight:600; font-size:13px;">${addr}</a>`;
+
+  const card = (opts: { primary: boolean; eyebrow: string; name: string; when: string; rows: string }) =>
+    `<table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0" style="border:1px solid ${line}; border-left:3px solid ${opts.primary ? accent : line}; border-radius:10px;"><tr><td style="padding:16px 18px 14px 18px;">
+<div style="font-family:${font}; font-size:10px; font-weight:700; letter-spacing:1.6px; text-transform:uppercase; color:${opts.primary ? accent : label};">${opts.eyebrow}</div>
+<div style="font-family:${font}; font-size:16px; line-height:1.35; font-weight:700; color:${ink}; padding-top:5px;">${opts.name}</div>
+<div style="font-family:${font}; font-size:12.5px; line-height:1.6; color:${muted}; padding-top:3px;">${opts.when}</div>
+<table role="presentation" cellpadding="0" cellspacing="0" border="0" style="margin-top:12px;">
+${opts.rows}
+</table>
 </td></tr></table>`;
 
-  return `<table ${MARKER}="1" role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0"${style.topBorder ? ` style="border-top:1px solid ${line};"` : ""}><tr><td style="${style.topBorder ? "padding-top:22px;" : ""}">
-<div style="font-family:${font}; font-size:10px; font-weight:700; letter-spacing:1.4px; text-transform:uppercase; color:${label}; margin-bottom:14px;">${TEXT.title[lang]}</div>
-${person({
-  badge: "&#9742;",
-  bg: accent,
-  fg: "#FFFFFF",
+  return `<table ${MARKER}="1" role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0"${style.topBorder ? ` style="border-top:1px solid ${line};"` : ""}><tr><td style="${style.topBorder ? "padding-top:24px;" : ""}">
+<div style="font-family:${font}; font-size:10px; font-weight:700; letter-spacing:1.8px; text-transform:uppercase; color:${label}; margin-bottom:12px;">${TEXT.title[lang]}</div>
+${card({
+  primary: true,
+  eyebrow: TEXT.dispatchEyebrow[lang],
   name: TEXT.dispatchName[lang],
   when: TEXT.dispatchWhen[lang],
-  lines: [a(`tel:${DISPATCH_CONTACT.phoneHref}`, DISPATCH_CONTACT.phone, true), a(`mailto:${DISPATCH_CONTACT.email}`, DISPATCH_CONTACT.email)],
+  rows:
+    row(TEXT.phone[lang], phoneLink(DISPATCH_CONTACT.phoneHref, DISPATCH_CONTACT.phone, true)) +
+    row(TEXT.email[lang], mailLink(DISPATCH_CONTACT.email)),
 })}
-<div style="height:1px; line-height:1px; font-size:1px; background:${line}; margin:16px 0;">&nbsp;</div>
-${person({
-  badge: "BS",
-  bg: badgeBg,
-  fg: badgeFg,
-  name: `${esc(TECH_CONTACT.name)} <span style="font-weight:400; color:${muted};">· ${TEXT.techRole[lang]}</span>`,
+<div style="height:10px; line-height:10px; font-size:10px;">&nbsp;</div>
+${card({
+  primary: false,
+  eyebrow: TEXT.techEyebrow[lang],
+  name: esc(TECH_CONTACT.name),
   when: TEXT.techWhen[lang],
-  lines: [a(`mailto:${TECH_CONTACT.email}`, TECH_CONTACT.email), a(`tel:${TECH_CONTACT.phoneHref}`, TECH_CONTACT.phone)],
+  rows:
+    row(TEXT.email[lang], mailLink(TECH_CONTACT.email)) +
+    row(TEXT.phone[lang], phoneLink(TECH_CONTACT.phoneHref, TECH_CONTACT.phone, false)),
 })}
 </td></tr></table>`;
 }

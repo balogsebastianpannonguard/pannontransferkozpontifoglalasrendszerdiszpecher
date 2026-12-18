@@ -2,8 +2,10 @@ import { ObjectId } from "mongodb";
 import { getMongoDb } from "./mongodb";
 import { once } from "./once";
 import { createAuditLog, getAuditLogsCollection, initAuditIndexes, type AuditLog } from "./audit-logs";
+import { tripsOverlap, type TripLike } from "./assignment-conflicts";
 import {
   describeEntry,
+  entryOccursOn,
   formatHuDate,
   isDateKey,
   isTimeKey,
@@ -288,4 +290,94 @@ export async function listScheduleLogs(limit = 100, skip = 0, entryId?: string):
   if (entryId) query.targetId = entryId;
   const docs = await col.find(query).sort({ timestamp: -1 }).skip(skip).limit(limit).toArray();
   return docs.map((d: any) => ({ ...d, _id: d._id.toString() }));
+}
+
+// ─── Kiosztáskori ellenőrzés: szabadnap / szabadság / különjárat ütközés ───
+
+export interface DriverScheduleConflict {
+  entryId: string;
+  kind: ScheduleKind;
+  title: string;
+  day: string;
+  driverId: string;
+  driverName: string;
+  /** Különjáratnál az ütköző indulás(ok) */
+  departures?: string[];
+  message: string;
+}
+
+function tripDay(trip: TripLike): string | null {
+  const m = /^(\d{4}-\d{2}-\d{2})/.exec((trip.pickupDate || "").trim());
+  return m ? m[1] : null;
+}
+
+export function describeScheduleConflict(c: Omit<DriverScheduleConflict, "message">): string {
+  const day = formatHuDate(c.day);
+  if (c.kind === "day_off") return `${c.driverName} szabadnapos ezen a napon (${day})${c.title ? ` – ${c.title}` : ""}.`;
+  if (c.kind === "leave") return `${c.driverName} szabadságon van ezen a napon (${day})${c.title ? ` – ${c.title}` : ""}.`;
+  const deps = c.departures?.length ? ` ${c.departures.join(", ")} indulás.` : "";
+  return `${c.driverName} ekkor különjáraton van: „${c.title || "Különjárat"}”, ${day}${deps}`;
+}
+
+/**
+ * A megadott utak idején melyik sofőr szabadnapos / szabadságon van / különjáraton van.
+ * driverIds üres vagy hiányzik: minden sofőrre (a választó listához).
+ * Különjáratnál egy indulás ~2,5 órát foglal (mint egy városi út), és csak az időben átfedő indulás számít.
+ */
+export async function findDriverScheduleConflicts(
+  trips: TripLike[],
+  driverIds?: string[]
+): Promise<DriverScheduleConflict[]> {
+  const days = trips.map(tripDay).filter((d): d is string => !!d);
+  if (days.length === 0) return [];
+  const from = days.reduce((a, b) => (a < b ? a : b));
+  const to = days.reduce((a, b) => (a > b ? a : b));
+  const wanted = driverIds?.length ? new Set(driverIds) : null;
+  const entries = (await listScheduleEntries(from, to)).filter(
+    (e) => e.driverIds.length > 0 && (!wanted || e.driverIds.some((id) => wanted.has(id)))
+  );
+  const out: DriverScheduleConflict[] = [];
+  const seen = new Set<string>();
+  for (const trip of trips) {
+    const day = tripDay(trip);
+    if (!day) continue;
+    for (const e of entries) {
+      if (!entryOccursOn(e, day)) continue;
+      let departures: string[] | undefined;
+      if (e.kind === "special_run" && e.departures?.length) {
+        const hit = e.departures.filter((d) => tripsOverlap({ pickupDate: day, pickupTime: d.time }, trip));
+        if (hit.length === 0) continue;
+        departures = hit.map((d) => d.time);
+      }
+      e.driverIds.forEach((driverId, i) => {
+        if (wanted && !wanted.has(driverId)) return;
+        const key = `${e._id}|${day}|${driverId}`;
+        if (seen.has(key)) return;
+        seen.add(key);
+        const base = { entryId: e._id, kind: e.kind, title: e.title || "", day, driverId, driverName: e.driverNames[i] || "A sofőr", departures };
+        out.push({ ...base, message: describeScheduleConflict(base) });
+      });
+    }
+  }
+  // szabadság/szabadnap elöl, mert az a súlyosabb
+  return out.sort((a, b) => (a.kind === "special_run" ? 1 : 0) - (b.kind === "special_run" ? 1 : 0));
+}
+
+/** Felülbírálás rögzítése a beosztás naplójába is (az érintett bejegyzésnél látszik, ki és mire osztotta be mégis). */
+export async function logScheduleOverrides(
+  conflicts: DriverScheduleConflict[],
+  actor: ScheduleActor,
+  context: string,
+  note?: string
+) {
+  const byEntry = new Map<string, DriverScheduleConflict>();
+  for (const c of conflicts) if (!byEntry.has(c.entryId)) byEntry.set(c.entryId, c);
+  await Promise.all(
+    Array.from(byEntry.values()).map((c) =>
+      log("schedule.override", actor, c.entryId, {
+        summary: `${c.message} Mégis kiosztva: ${context}.`,
+        ...(note ? { note } : {}),
+      })
+    )
+  );
 }

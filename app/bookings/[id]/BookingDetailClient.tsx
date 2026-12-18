@@ -16,6 +16,7 @@ import { getPartnerColorClasses, partnerBadgeLabel, resolvePartnerMeta, webKindL
 import type { Driver } from "@/lib/drivers";
 import type { Vehicle } from "@/lib/vehicles";
 import type { AuditLog } from "@/lib/audit-logs";
+import type { DriverScheduleConflict } from "@/lib/driver-schedule";
 import {
   ChevronRight,
   Home,
@@ -802,6 +803,9 @@ export default function BookingDetailClient({
   // Felülbírálás: a diszpécser név szerint vállalja, hogy ütközés / foglalt erőforrás ellenére kiosztja.
   const [overrideReason, setOverrideReason] = useState<string | null>(null);
   const [overrideAccepted, setOverrideAccepted] = useState(false);
+  const [overrideNote, setOverrideNote] = useState("");
+  // Beosztás naptár: kik nem elérhetők az út idején (szabadnap, szabadság, különjárat) – sofőr azonosító szerint
+  const [scheduleConflicts, setScheduleConflicts] = useState<Record<string, DriverScheduleConflict[]>>({});
   const overriderName = userName.trim() || _userEmail;
   const [adminDeleting, setAdminDeleting] = useState(false);
   const toastIdRef = useRef<number>(0);
@@ -1614,6 +1618,29 @@ export default function BookingDetailClient({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [pickupDateDraft]);
 
+  useEffect(() => {
+    const date = booking.pickupDate || "";
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(date)) {
+      setScheduleConflicts({});
+      return;
+    }
+    const ctrl = new AbortController();
+    const qs = new URLSearchParams({
+      date,
+      time: booking.pickupTime || "",
+      category: String(booking.category || ""),
+      from: booking.fromAddress || "",
+      to: booking.toAddress || "",
+    });
+    fetch(`/api/driver-schedule/availability?${qs}`, { credentials: "include", cache: "no-store", signal: ctrl.signal })
+      .then((r) => r.json())
+      .then((d) => setScheduleConflicts(d?.conflicts || {}))
+      .catch(() => {});
+    return () => ctrl.abort();
+  }, [booking.pickupDate, booking.pickupTime, booking.category, booking.fromAddress, booking.toAddress]);
+
+  const selectedDriverScheduleConflicts = scheduleConflicts[selectedDriverId] || [];
+
   async function handleAssign(options: { force?: boolean } = {}) {
     const driver = drivers.find((d) => d._id === selectedDriverId);
     const vehicle = vehicles.find((v) => String(v._id) === selectedVehicleId);
@@ -1624,7 +1651,13 @@ export default function BookingDetailClient({
     // Manuális felülbírálást csak a felugró ablakban, név szerinti vállalással lehet indítani.
     if (forceAssignment && !options.force) {
       setOverrideAccepted(false);
-      setOverrideReason("Manuális felülbírálást kértél: a kiosztás akkor is megtörténik, ha a sofőr vagy a jármű foglalt, úton van vagy szervizben van.");
+      setOverrideNote("");
+      setOverrideReason(
+        [
+          ...selectedDriverScheduleConflicts.map((c) => c.message),
+          "Manuális felülbírálást kértél: a kiosztás akkor is megtörténik, ha a sofőr vagy a jármű foglalt, úton van, szervizben van, vagy a beosztás szerint szabad / különjáraton van.",
+        ].join(" ")
+      );
       return;
     }
     try {
@@ -1638,13 +1671,14 @@ export default function BookingDetailClient({
           vehicleId: String(vehicle._id),
           vehicleName: vehicle.name,
           forceOverride: options.force === true,
-          ...(options.force ? { overrideAcceptedBy: overriderName } : {}),
+          ...(options.force ? { overrideAcceptedBy: overriderName, overrideNote: overrideNote.trim() } : {}),
         }),
       });
       const data = await res.json().catch(() => ({}));
       if (res.status === 409 && !options.force) {
         // Ütközés: felugró ablak, ahol a diszpécser név szerint vállalhatja a felülbírálást.
         setOverrideAccepted(false);
+        setOverrideNote("");
         setOverrideReason(data?.error || "A sofőr vagy a jármű ebben az időben foglalt.");
         return;
       }
@@ -3447,12 +3481,23 @@ export default function BookingDetailClient({
                     noneLabel="Egyik sem"
                     options={drivers.map((d) => {
                       const unavailable = d.status === "on_route" || d.status === "inactive" || d.status === "on_leave";
+                      // A beosztás szerinti ütközés nem tiltja a választást: kiosztáskor felugrik a felülbírálás.
+                      const sched = scheduleConflicts[String(d._id)] || [];
+                      const schedKind = sched.some((c) => c.kind === "leave")
+                        ? "Szabadság (beosztás)"
+                        : sched.some((c) => c.kind === "day_off")
+                          ? "Szabadnap (beosztás)"
+                          : sched.length
+                            ? `Különjárat ${sched[0].departures?.join(", ") || ""}`.trim()
+                            : "";
                       return {
                         id: String(d._id),
                         title: d.name,
                         subtitle: `${d.phone || "Telefonszám nincs megadva"}${d.type === "substitute" ? " · Beugrós" : ""}`,
-                        status: d.status === "on_route" ? "Úton van" : d.status === "on_leave" ? "Szabadság" : d.status === "inactive" ? "Inaktív" : "Szabad",
-                        statusClass: d.status === "active" ? "border-emerald-200 bg-emerald-50 text-emerald-700" : "border-amber-200 bg-amber-50 text-amber-700",
+                        status: schedKind || (d.status === "on_route" ? "Úton van" : d.status === "on_leave" ? "Szabadság" : d.status === "inactive" ? "Inaktív" : "Szabad"),
+                        statusClass: schedKind
+                          ? "border-rose-200 bg-rose-50 text-rose-700"
+                          : d.status === "active" ? "border-emerald-200 bg-emerald-50 text-emerald-700" : "border-amber-200 bg-amber-50 text-amber-700",
                         unavailable: unavailable && !forceAssignment,
                       };
                     })}
@@ -3479,6 +3524,25 @@ export default function BookingDetailClient({
                         })}
                       />
                     </div>
+
+                    {selectedDriverScheduleConflicts.length > 0 && (
+                      <div className="rounded-2xl border border-rose-200 bg-rose-50 px-4 py-3.5">
+                        <div className="flex items-center gap-2 text-xs font-black uppercase tracking-wider text-rose-800">
+                          <ShieldAlert className="w-4 h-4" /> Beosztás szerint nem elérhető
+                        </div>
+                        <ul className="mt-1.5 space-y-1 text-xs font-semibold leading-relaxed text-rose-700">
+                          {selectedDriverScheduleConflicts.map((c) => (
+                            <li key={`${c.entryId}-${c.day}`}>{c.message}</li>
+                          ))}
+                        </ul>
+                        <div className="mt-2 flex flex-wrap items-center gap-x-3 gap-y-1 text-[11px] text-rose-600">
+                          <span>Kiosztáskor név szerinti felülbírálással mégis kiosztható.</span>
+                          <a href="/driver-schedule" target="_blank" rel="noreferrer" className="font-bold underline underline-offset-2">
+                            Beosztás naptár megnyitása
+                          </a>
+                        </div>
+                      </div>
+                    )}
 
                     <label className="flex w-full items-start gap-3 rounded-2xl border border-amber-200 bg-gradient-to-r from-amber-50 to-orange-50/60 px-4 py-3.5 cursor-pointer">
                       <input
@@ -3715,6 +3779,18 @@ export default function BookingDetailClient({
                 </div>
                 <div className="text-xs text-amber-800 mt-1.5 leading-relaxed">{overrideReason}</div>
               </div>
+
+              <label className="block mb-4">
+                <span className="block text-[10px] font-black tracking-[0.2em] uppercase text-slate-400 mb-1.5">Indoklás (opcionális, a naplóba kerül)</span>
+                <textarea
+                  value={overrideNote}
+                  onChange={(e) => setOverrideNote(e.target.value)}
+                  maxLength={500}
+                  rows={2}
+                  placeholder="pl. megbeszéltük vele, bevállalta a szabadnapján"
+                  className="w-full rounded-xl border border-slate-200 bg-white px-3.5 py-2.5 text-sm font-semibold text-slate-800 outline-none focus:border-amber-400 focus:ring-4 focus:ring-amber-100"
+                />
+              </label>
 
               <label className="flex items-start gap-3 rounded-xl border-2 border-slate-200 px-4 py-3.5 mb-5 cursor-pointer has-[:checked]:border-amber-500 has-[:checked]:bg-amber-50/60 transition">
                 <input

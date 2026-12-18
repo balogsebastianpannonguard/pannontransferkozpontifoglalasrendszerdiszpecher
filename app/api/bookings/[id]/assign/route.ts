@@ -12,6 +12,7 @@ import { getDriversCollection } from "@/lib/drivers";
 import { getVehicleCollection } from "@/lib/vehicles";
 import { ObjectId } from "mongodb";
 import { startsWithin, tripsOverlap } from "@/lib/assignment-conflicts";
+import { findDriverScheduleConflicts, logScheduleOverrides, type DriverScheduleConflict } from "@/lib/driver-schedule";
 
 export const dynamic = "force-dynamic";
 
@@ -38,7 +39,11 @@ export async function POST(
       vehicleName: string;
       forceOverride?: boolean;
       overrideAcceptedBy?: string;
+      /** Felülbírálás indoka (opcionális, a naplóba kerül) */
+      overrideNote?: string;
     };
+    const overrideNote = typeof body.overrideNote === "string" ? body.overrideNote.trim().slice(0, 500) : "";
+    let scheduleConflicts: DriverScheduleConflict[] = [];
 
     const shouldRelease =
       !body.driverId &&
@@ -71,17 +76,29 @@ export async function POST(
           !(existing.rideGroupId && other.rideGroupId === existing.rideGroupId) && tripsOverlap(existing, other)
       );
 
-      if (conflicts.length > 0 && !forceOverride) {
-        const c: any = conflicts[0];
-        const who =
-          c.assignedDriverId === body.driverId && c.assignedVehicleId === body.vehicleId
-            ? "A sofőr és a jármű"
-            : c.assignedDriverId === body.driverId
-              ? "A sofőr"
-              : "A jármű";
+      // Beosztás naptár: szabadnap, szabadság vagy időben átfedő különjárat
+      try {
+        scheduleConflicts = await findDriverScheduleConflicts([existing], [body.driverId]);
+      } catch (err) {
+        console.error("[booking assign] schedule check failed", err);
+      }
+
+      if ((conflicts.length > 0 || scheduleConflicts.length > 0) && !forceOverride) {
+        const messages: string[] = scheduleConflicts.map((c) => c.message);
+        if (conflicts.length > 0) {
+          const c: any = conflicts[0];
+          const who =
+            c.assignedDriverId === body.driverId && c.assignedVehicleId === body.vehicleId
+              ? "A sofőr és a jármű"
+              : c.assignedDriverId === body.driverId
+                ? "A sofőr"
+                : "A jármű";
+          messages.push(`${who} ebben az időben már egy másik útra van kiosztva (#${c.bookingCode}, ${c.pickupDate} ${c.pickupTime || ""}).`);
+        }
         return NextResponse.json(
           {
-            error: `${who} ebben az időben már egy másik útra van kiosztva (#${c.bookingCode}, ${c.pickupDate} ${c.pickupTime || ""}). Manuális felülbírálással folytathatod.`,
+            error: `${messages.join(" ")} Manuális felülbírálással folytathatod.`,
+            scheduleConflicts,
           },
           { status: 409 }
         );
@@ -166,8 +183,19 @@ export async function POST(
       // Felülbírálásnál a bejelentkezett diszpécser neve kerül a naplóba (a munkamenetből, nem a kérésből).
       details: `${body.driverName} - ${body.vehicleName}${
         body.forceOverride ? ` (manuális felülbírálással – vállalta: ${user.name || user.email})` : ""
+      }${body.forceOverride && scheduleConflicts.length ? ` – beosztás szerint: ${scheduleConflicts.map((c) => c.message).join(" ")}` : ""}${
+        body.forceOverride && overrideNote ? ` – indok: ${overrideNote}` : ""
       }`,
     });
+
+    if (body.forceOverride && scheduleConflicts.length) {
+      await logScheduleOverrides(
+        scheduleConflicts,
+        { email: user.email, name: user.name },
+        `#${existing.bookingCode || id} (${[existing.pickupDate, existing.pickupTime].filter(Boolean).join(" ")})`,
+        overrideNote || undefined
+      ).catch(() => {});
+    }
 
     const touched = await markBookingTouchedByDispatcher(id);
 

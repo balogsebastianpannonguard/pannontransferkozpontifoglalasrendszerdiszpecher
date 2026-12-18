@@ -32,6 +32,7 @@ import { driverEmailPartner } from "./driver-email";
 import { normalizePickupTime, readAdditionalPassengers, readExtraPickups, type AdditionalPassenger } from "./passengers";
 import { checkDispatcherPriceRange, requestPriceApproval, withdrawPriceApproval, type PriceRange } from "./booking-price";
 import { formatPrice, normalizeCurrency } from "./currency";
+import { findDriverScheduleConflicts, logScheduleOverrides, type DriverScheduleConflict } from "./driver-schedule";
 import { getPartnerPricingByKey, type PricingVehicle } from "./partner-pricing";
 import { resolvePartnerMeta } from "./partner-meta";
 import { loadNiTariff, planNiForGroup, syncNiPrices } from "./ni-pricing";
@@ -344,6 +345,22 @@ export async function findExternalConflicts(
   return out;
 }
 
+/** Beosztás naptár szerinti ütközések (szabadnap, szabadság, különjárat) a csoport élő útjaira. */
+async function scheduleConflictsFor(bookings: (Booking | null)[], driverId?: string): Promise<DriverScheduleConflict[]> {
+  if (!driverId) return [];
+  const live = bookings.filter((b): b is Booking => !!b && b.status !== "cancelled" && b.status !== "completed");
+  try {
+    return await findDriverScheduleConflicts(live, [driverId]);
+  } catch (err) {
+    console.error("[ride-groups] schedule check failed", err);
+    return [];
+  }
+}
+
+function scheduleWarnings(conflicts: DriverScheduleConflict[]): GroupWarning[] {
+  return conflicts.map((c) => ({ code: "driver_schedule", level: "warning" as const, message: c.message }));
+}
+
 async function loadResources(driverId?: string, vehicleId?: string) {
   const [driverDoc, vehicleDoc] = await Promise.all([
     driverId && ObjectId.isValid(driverId)
@@ -379,13 +396,14 @@ export async function evaluateGroup(
   group: RideGroup,
   bookings?: (Booking | null)[],
   planned?: { driverId?: string; vehicleId?: string }
-): Promise<{ warnings: GroupWarning[]; conflicts: ExternalConflict[] }> {
+): Promise<{ warnings: GroupWarning[]; conflicts: ExternalConflict[]; schedule: DriverScheduleConflict[] }> {
   const list = bookings || (await loadGroupBookings(group));
   const driverId = planned ? planned.driverId : group.driverId;
   const vehicleId = planned ? planned.vehicleId : group.vehicleId;
-  const [{ driver, vehicle }, conflicts] = await Promise.all([
+  const [{ driver, vehicle }, conflicts, schedule] = await Promise.all([
     loadResources(driverId, vehicleId),
     findExternalConflicts(group, list, driverId, vehicleId),
+    scheduleConflictsFor(list, driverId),
   ]);
   const warnings = computeGroupWarnings({
     kind: group.kind,
@@ -399,7 +417,8 @@ export async function evaluateGroup(
     externalConflicts: conflicts,
     individualIds: individualMemberIds(group),
   });
-  return { warnings, conflicts };
+  warnings.push(...scheduleWarnings(schedule));
+  return { warnings, conflicts, schedule };
 }
 
 async function insertGroupWithUniqueCode(doc: Omit<RideGroupDoc, "groupCode">): Promise<RideGroup> {
@@ -918,7 +937,7 @@ export async function assignGroup(
   if (!driver) throw new RideGroupError(404, "A kiválasztott sofőr nem található.");
   if (!vehicle) throw new RideGroupError(404, "A kiválasztott autó nem található.");
 
-  const { warnings } = await evaluateGroup(group, bookings, { driverId, vehicleId });
+  const { warnings, schedule } = await evaluateGroup(group, bookings, { driverId, vehicleId });
   if (hasBlockingWarnings(warnings) && !input.acknowledgeWarnings) {
     throw new RideGroupError(409, "Figyelmeztetések vannak. Nézd át, és ha így is jó, vállald a kiosztást.", { warnings });
   }
@@ -965,6 +984,9 @@ export async function assignGroup(
       }).catch(() => {})
     )
   );
+  if (schedule.length && input.acknowledgeWarnings) {
+    await logScheduleOverrides(schedule, actor, `közös fuvar ${group.groupCode}`).catch(() => {});
+  }
   return { group: updated, warnings };
 }
 
@@ -1035,6 +1057,8 @@ export async function assignMember(
       message: `${driver.name} jelenleg ${driver.status === "on_leave" ? "szabadságon van" : "inaktív"}.`,
     });
   }
+  const schedule = await scheduleConflictsFor([booking], driverId);
+  warnings.push(...scheduleWarnings(schedule));
   const conflicts = await findExternalConflicts(group, [booking], driverId, vehicleId);
   if (conflicts.length > 0) {
     const list = conflicts
@@ -1089,6 +1113,9 @@ export async function assignMember(
     targetId: bookingId,
     details: `${driver.name} - ${vehicle.name} (külön kiosztva a közös fuvarban: ${group.groupCode})${ackText}`,
   }).catch(() => {});
+  if (schedule.length && input.acknowledgeWarnings) {
+    await logScheduleOverrides(schedule, actor, `#${member.bookingCode} (közös fuvar ${group.groupCode})`).catch(() => {});
+  }
   return { group: updated, warnings };
 }
 

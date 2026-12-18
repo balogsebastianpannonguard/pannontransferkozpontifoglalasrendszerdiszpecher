@@ -103,6 +103,7 @@ const ACTION_LABEL: Record<string, string> = {
   "schedule.deleted": "Törölte",
   "schedule.occurrence_cancelled": "Egy napot kihagyott",
   "schedule.occurrence_restored": "Egy napot visszaállított",
+  "schedule.override": "Felülbírálta – mégis kiosztotta",
 };
 
 const FIELD_LABEL: Record<string, string> = {
@@ -1227,6 +1228,8 @@ function LogRow({ log }: { log: ScheduleLog }) {
   const tone =
     log.action === "schedule.deleted"
       ? "border-rose-200 bg-rose-50/60"
+      : log.action === "schedule.override"
+        ? "border-amber-200 bg-amber-50/70"
       : log.action === "schedule.created"
         ? "border-emerald-200 bg-emerald-50/60"
         : "border-slate-200 bg-white";
@@ -1247,6 +1250,7 @@ function LogRow({ log }: { log: ScheduleLog }) {
         <div className="text-xs font-semibold text-slate-400">{formatTs(log.timestamp)}</div>
       </div>
       {det.summary && <div className="mt-0.5 text-[13px] text-slate-600">{det.summary}</div>}
+      {det.note && <div className="mt-1 text-xs font-semibold text-amber-800">Indok: {det.note}</div>}
       {changes.length > 0 && (
         <ul className="mt-2 space-y-0.5 text-xs">
           {changes.map((c) => (

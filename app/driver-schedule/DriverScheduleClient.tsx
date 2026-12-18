@@ -14,6 +14,7 @@ import {
   History,
   Loader2,
   Palmtree,
+  PartyPopper,
   Pencil,
   Plus,
   RefreshCw,
@@ -48,6 +49,7 @@ import {
   type ScheduleKind,
 } from "@/lib/driver-schedule-shared";
 import { sortVehiclesByName } from "@/lib/vehicle-sort";
+import { getHuDayInfo, type HuDayInfo } from "@/lib/hu-holidays";
 
 const HUN_MONTHS = [
   "Január", "Február", "Március", "Április", "Május", "Június",
@@ -120,6 +122,30 @@ const FIELD_LABEL: Record<string, string> = {
   cancelledDates: "Kihagyott napok",
   note: "Megjegyzés",
 };
+
+/** Ünnepi színezés: munkaszüneti nap és áthelyezett pihenőnap ünnepi (piros–arany), ledolgozós nap szürke csíkos. */
+function isFestive(info: HuDayInfo | null) {
+  return !!info && info.kind !== "workday";
+}
+
+function HolidayBadge({ info, compact = false }: { info: HuDayInfo; compact?: boolean }) {
+  if (info.kind === "workday") {
+    return (
+      <span className="inline-flex max-w-full items-center gap-1 truncate rounded-lg border border-slate-300 bg-slate-100 px-1.5 py-0.5 text-[10.5px] font-black text-slate-600" title={info.name}>
+        <span className="truncate">{compact ? "Munkanap" : info.name}</span>
+      </span>
+    );
+  }
+  return (
+    <span
+      className="inline-flex max-w-full items-center gap-1 truncate rounded-lg border border-rose-200 bg-gradient-to-r from-rose-500 to-amber-500 px-1.5 py-0.5 text-[10.5px] font-black text-white shadow-sm shadow-rose-500/20"
+      title={info.kind === "holiday" ? `Munkaszüneti nap: ${info.name}` : info.name}
+    >
+      <PartyPopper className="h-3 w-3 shrink-0" />
+      <span className="truncate">{info.name}</span>
+    </span>
+  );
+}
 
 function monthRange(cursor: Date) {
   const first = new Date(cursor.getFullYear(), cursor.getMonth(), 1);
@@ -593,18 +619,28 @@ function MonthGrid({
           const list = entriesByDay.get(key) || [];
           const conflicts = conflictsByDay.get(key);
           const weekend = d.getDay() === 0 || d.getDay() === 6;
+          const holiday = getHuDayInfo(key);
+          const festive = isFestive(holiday);
           return (
             <button
               key={key}
               onClick={() => onOpenDay(key)}
               className={`group flex min-h-[128px] flex-col gap-1 border-b border-r border-slate-100 p-2 text-left transition hover:bg-indigo-50/40 ${
-                inMonth ? (weekend ? "bg-slate-50/50" : "bg-white") : "bg-slate-50/80 opacity-60"
+                festive
+                  ? `bg-gradient-to-br from-rose-50 via-amber-50/70 to-rose-100/60 ${inMonth ? "" : "opacity-60"}`
+                  : holiday?.kind === "workday"
+                    ? `bg-[repeating-linear-gradient(135deg,#f8fafc_0,#f8fafc_8px,#eef2f7_8px,#eef2f7_16px)] ${inMonth ? "" : "opacity-60"}`
+                    : inMonth ? (weekend ? "bg-slate-50/50" : "bg-white") : "bg-slate-50/80 opacity-60"
               }`}
             >
               <div className="mb-0.5 flex items-center justify-between">
                 <span
                   className={`flex h-7 w-7 items-center justify-center rounded-full text-[13px] font-black ${
-                    key === today ? "bg-indigo-600 text-white shadow-md shadow-indigo-600/30" : "text-slate-700"
+                    key === today
+                      ? "bg-indigo-600 text-white shadow-md shadow-indigo-600/30"
+                      : festive
+                        ? "bg-rose-600 text-white shadow-md shadow-rose-600/30"
+                        : "text-slate-700"
                   }`}
                 >
                   {d.getDate()}
@@ -615,6 +651,7 @@ function MonthGrid({
                   </span>
                 )}
               </div>
+              {holiday && <HolidayBadge info={holiday} />}
               {list.slice(0, 4).map((e) => (
                 <EntryChip key={e._id} entry={e} conflict={!!conflicts && e.driverIds.some((id) => conflicts.has(id))} />
               ))}
@@ -663,12 +700,20 @@ function DriverGrid({
               {monthDays.map((d) => {
                 const key = dateKey(d);
                 const weekend = d.getDay() === 0 || d.getDay() === 6;
+                const holiday = getHuDayInfo(key);
                 return (
                   <th
                     key={key}
                     onClick={() => onOpenDay(key)}
+                    title={holiday ? holiday.name : undefined}
                     className={`min-w-[38px] cursor-pointer border-b border-slate-200 px-1 py-1.5 text-center font-black ${
-                      key === today ? "bg-indigo-600 text-white" : weekend ? "text-rose-400" : "text-slate-500"
+                      key === today
+                        ? "bg-indigo-600 text-white"
+                        : isFestive(holiday)
+                          ? "bg-gradient-to-b from-rose-500 to-amber-500 text-white"
+                          : holiday?.kind === "workday"
+                            ? "bg-slate-200 text-slate-600"
+                            : weekend ? "text-rose-400" : "text-slate-500"
                     }`}
                   >
                     <div className="text-[9px] uppercase opacity-80">{WEEKDAY_SHORT[d.getDay()]}</div>
@@ -696,6 +741,7 @@ function DriverGrid({
                   const mine = entries.filter((e) => entryHasDriver(e, drv._id) && entryOccursOn(e, key));
                   const conflict = conflictsByDay.get(key)?.get(drv._id);
                   const weekend = d.getDay() === 0 || d.getDay() === 6;
+                  const festive = isFestive(getHuDayInfo(key));
                   return (
                     <td
                       key={key}
@@ -706,7 +752,7 @@ function DriverGrid({
                           ? mine.map((e) => (e.kind === "special_run" ? e.title : SCHEDULE_KIND_LABEL[e.kind])).join(", ")
                           : "Kattints szabadnap felvételéhez")
                       }
-                      className={`cursor-pointer border-b border-slate-100 p-0.5 text-center ${weekend ? "bg-slate-50/70" : ""}`}
+                      className={`cursor-pointer border-b border-slate-100 p-0.5 text-center ${festive ? "bg-rose-50/80" : weekend ? "bg-slate-50/70" : ""}`}
                     >
                       <div className="flex flex-col gap-0.5">
                         {mine.map((e) => (
@@ -753,6 +799,9 @@ function DriverGrid({
         <span className="inline-flex items-center gap-1.5">
           <span className="h-3 w-3 rounded ring-2 ring-rose-400" /> Ütközés (szabad, de be van osztva)
         </span>
+        <span className="inline-flex items-center gap-1.5">
+          <span className="h-3 w-5 rounded bg-gradient-to-r from-rose-500 to-amber-500" /> Munkaszüneti nap / ünnep
+        </span>
         <span className="text-slate-400">Üres cellára kattintva szabadnap vehető fel.</span>
       </div>
     </div>
@@ -785,6 +834,24 @@ function DayModal({
   const off = entries.filter((e) => e.kind !== "special_run");
   return (
     <Modal open onClose={onClose} title={`${formatHuDate(day)} · ${WEEKDAY_LONG[d.getDay()]}`} wide>
+      {(() => {
+        const holiday = getHuDayInfo(day);
+        if (!holiday) return null;
+        return (
+          <div
+            className={`mb-4 flex items-center gap-2.5 rounded-2xl px-4 py-3 text-sm font-black ${
+              holiday.kind === "workday"
+                ? "border border-slate-200 bg-slate-100 text-slate-700"
+                : "bg-gradient-to-r from-rose-500 to-amber-500 text-white shadow-lg shadow-rose-500/20"
+            }`}
+          >
+            <PartyPopper className="h-5 w-5 shrink-0" />
+            <span>
+              {holiday.kind === "holiday" ? "Munkaszüneti nap" : holiday.kind === "rest_day" ? "Áthelyezett pihenőnap" : "Áthelyezett munkanap"} · {holiday.name}
+            </span>
+          </div>
+        );
+      })()}
       {conflicts && conflicts.size > 0 && (
         <div className="mb-4 space-y-1.5">
           {Array.from(conflicts.values()).map((msg) => (

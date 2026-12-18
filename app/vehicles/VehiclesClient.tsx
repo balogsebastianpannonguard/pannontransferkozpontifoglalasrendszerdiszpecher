@@ -22,6 +22,7 @@ import {
   Sparkles
 } from "lucide-react";
 import { UpcomingGroupsLink, useUpcomingGroupCounts } from "@/app/ride-groups/UpcomingGroupsLink";
+import { sortVehiclesByName } from "@/lib/vehicle-sort";
 
 type VehicleStatus = "parked" | "on_route";
 type VehicleCondition = "working" | "debrecen_only" | "not_working";
@@ -124,7 +125,8 @@ export default function VehiclesClient() {
 
   const filtered = useMemo(() => {
     const q = search.trim().toLowerCase();
-    return vehicles.filter((v) => {
+    // Betűrendben (név, azonos névnél rendszám) – az újonnan felvett és átnevezett autó is a helyére kerül.
+    return sortVehiclesByName(vehicles).filter((v) => {
       if (statusFilter !== "all" && v.status !== statusFilter) return false;
       if (conditionFilter !== "all" && v.condition !== conditionFilter) return false;
       if (!q) return true;

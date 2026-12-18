@@ -1,4 +1,5 @@
 import Link from "next/link";
+import { sortVehiclesByName } from "@/lib/vehicle-sort";
 import { redirect } from "next/navigation";
 import { getCurrentSession } from "@/lib/auth";
 import { getRideGroupView } from "@/lib/ride-groups";
@@ -39,7 +40,7 @@ export default async function RideGroupDetailPage({
   }
 
   const driverOptions: DriverOption[] = drivers.map((d) => ({ id: String(d._id), name: d.name, status: d.status, phone: d.phone }));
-  const vehicleOptions: VehicleOption[] = vehicles.map((v) => ({
+  const vehicleOptions: VehicleOption[] = sortVehiclesByName(vehicles).map((v) => ({
     id: String(v._id),
     name: v.name,
     plates: v.plates,

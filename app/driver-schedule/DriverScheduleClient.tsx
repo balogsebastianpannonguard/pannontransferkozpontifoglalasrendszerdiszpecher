@@ -47,6 +47,7 @@ import {
   type ScheduleEntry,
   type ScheduleKind,
 } from "@/lib/driver-schedule-shared";
+import { sortVehiclesByName } from "@/lib/vehicle-sort";
 
 const HUN_MONTHS = [
   "Január", "Február", "Március", "Április", "Május", "Június",
@@ -215,7 +216,7 @@ export default function DriverScheduleClient() {
             .map((d) => ({ _id: String(d._id), name: d.name, status: d.status }))
             .sort((a, b) => a.name.localeCompare(b.name, "hu"))
         );
-        setVehicles(((vData.vehicles || []) as any[]).map((v) => ({ _id: String(v._id), name: v.name, plates: v.plates, seats: v.seats })));
+        setVehicles(sortVehiclesByName(((vData.vehicles || []) as any[]).map((v) => ({ _id: String(v._id), name: v.name, plates: v.plates, seats: v.seats }))));
       } catch {
         // a lista nélkül is használható marad a naptár
       }

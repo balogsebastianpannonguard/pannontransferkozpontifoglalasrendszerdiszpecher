@@ -17,6 +17,7 @@ import type { Driver } from "@/lib/drivers";
 import type { Vehicle } from "@/lib/vehicles";
 import type { AuditLog } from "@/lib/audit-logs";
 import type { DriverScheduleConflict } from "@/lib/driver-schedule";
+import { sortVehiclesByName } from "@/lib/vehicle-sort";
 import {
   ChevronRight,
   Home,
@@ -1261,7 +1262,7 @@ export default function BookingDetailClient({
 
   // A kiválasztható járművek ABC-sorrendben (név szerint, a számokat is helyesen rendezve).
   const sortedVehicles = useMemo(
-    () => [...vehicles].sort((a, b) => (a.name || "").localeCompare(b.name || "", "hu", { numeric: true, sensitivity: "base" })),
+    () => sortVehiclesByName(vehicles),
     [vehicles]
   );
 

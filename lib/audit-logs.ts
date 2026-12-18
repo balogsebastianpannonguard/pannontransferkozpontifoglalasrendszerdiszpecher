@@ -22,7 +22,7 @@ export interface AuditLog {
   timestamp: number;
   action: AuditAction | string;
   actor: string;
-  targetType?: 'booking' | 'driver' | 'vehicle' | 'error_report';
+  targetType?: 'booking' | 'driver' | 'vehicle' | 'error_report' | 'schedule';
   targetId?: string;
   details?: Record<string, any> | string;
   ipAddress?: string;

@@ -43,6 +43,7 @@ import {
   Link2,
   Smartphone,
   Globe,
+  CalendarRange,
 } from "lucide-react";
 import Link from "next/link";
 import type { RideGroupKind } from "@/lib/ride-groups-shared";
@@ -86,7 +87,8 @@ type NavItemId =
   | "advance-bookings"
   | "ride-groups"
   | "driver-app"
-  | "web-bookings";
+  | "web-bookings"
+  | "driver-schedule";
 
 const DASHBOARD_VIEWS: NavItemId[] = [
   "dashboard",
@@ -906,6 +908,7 @@ export default function DispatcherDashboardClient({
     router.prefetch("/drivers");
     router.prefetch("/advance-bookings");
     router.prefetch("/ride-groups");
+    router.prefetch("/driver-schedule");
   }, [router]);
 
   useEffect(() => {
@@ -1093,6 +1096,13 @@ export default function DispatcherDashboardClient({
         subtitle: "Foglalások naptárban",
         icon: <CalendarIcon className="w-5 h-5" />,
         accent: "from-blue-500 to-indigo-600",
+      },
+      {
+        id: "driver-schedule",
+        label: "Beosztás naptár",
+        subtitle: "Szabadnap · szabadság · különjárat",
+        icon: <CalendarRange className="w-5 h-5" />,
+        accent: "from-violet-500 to-fuchsia-600",
       },
       {
         id: "bookings",
@@ -1596,6 +1606,7 @@ export default function DispatcherDashboardClient({
     if (id === "ride-groups") return router.push("/ride-groups");
     if (id === "driver-app") return router.push("/driver-app");
     if (id === "web-bookings") return router.push("/web-bookings");
+    if (id === "driver-schedule") return router.push("/driver-schedule");
     if (id === "notifications") return openNotificationsPage();
     setActive(id);
   }
@@ -1613,6 +1624,7 @@ export default function DispatcherDashboardClient({
       clients: ["ügyfél", "partner", "cég", "partnercég"],
       "advance-bookings": ["előre", "felvett", "menetrend felvitele", "tömeges"],
       "driver-app": ["sofőr app", "sofőr applikáció", "alkalmazás", "telefon", "belépés"],
+      "driver-schedule": ["beosztás", "szabadnap", "szabadság", "különjárat", "chengtou", "munkásszállítás", "busz"],
       "ride-groups": ["összeültetés", "közös fuvar", "összekötés", "utak összekötése", "egy autóban", "csoport"],
       documentation: ["dokumentáció", "súgó", "útmutató", "segítség", "help"],
       settings: ["beállítás", "profil", "jelszó", "fiók"],

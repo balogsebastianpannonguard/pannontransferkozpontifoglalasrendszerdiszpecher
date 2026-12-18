@@ -4,14 +4,14 @@ import { ATTENDANCE_SOURCE, getAttendanceDb } from "./attendance-sync";
 /**
  * Sofőr applikáció (pannontransfersoforok) áttekintés – csak adminoknak.
  *
- * A Sofőr appban jelenleg a Jelenléti ívből szinkronizált sofőrökkel dolgozunk, és ott
- * átmenetileg CSAK a teszt foglalások (isTest) látszanak (pannontransfersoforok:
+ * A Sofőr appban jelenleg a Jelenléti ívből szinkronizált sofőrökkel dolgozunk; 2026-12-18
+ * óta ott az éles fuvarok is látszanak, nem csak a teszt foglalások (pannontransfersoforok:
  * lib/trip-visibility.ts). Ez a modul csak olvas.
  */
 
 export const DRIVER_APP_URL = "https://pannontransfersoforok.vercel.app";
 /** A Sofőr app jelenlegi beállítása – a pannontransfersoforok/lib/trip-visibility.ts tükre. */
-export const DRIVER_APP_ONLY_TEST_TRIPS = true;
+export const DRIVER_APP_ONLY_TEST_TRIPS = false;
 
 const APP_VISIBLE_STATUSES = ["confirmed", "modified", "in-progress", "completed"];
 

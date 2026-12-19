@@ -376,7 +376,9 @@ function isUnconfiguredCompany(b: { partnerMeta?: PartnerMeta | null; companyNam
  */
 function tileGradient(b: { status: BookingStatus; isTest?: boolean }) {
   if (b.isTest) return "from-emerald-400 via-green-500 to-emerald-500 test-booking-glow";
-  const d = getStatusDisplay(b.status);
+  // A sofőr appban lezárt (completed) út a naptárban kék marad, mint az
+  // értesített - a zöld csempe csak a teszt foglalásoké.
+  const d = getStatusDisplay(b.status === "completed" ? "confirmed" : b.status);
   return `${d.gradient} ${d.shadow}`;
 }
 
